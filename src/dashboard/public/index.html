@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MasterWal Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=3" />
+</head>
+<body>
+  <div class="layout">
+    <header class="header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">M</div>
+        <div>
+          <h1>MasterWal</h1>
+          <p class="subtitle">Walmart stock monitor &amp; queue opener</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="botBadge" class="badge badge-stopped">Stopped</span>
+        <button id="startBtn" class="btn btn-primary">Start Bot</button>
+        <button id="stopBtn" class="btn btn-danger" disabled>Stop Bot</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section class="panel panel-log">
+        <details class="panel-fold log-fold" open>
+          <summary class="log-header">
+            <h2 class="panel-title">Live Activity</h2>
+            <div class="log-header-actions">
+              <button id="copyLogBtn" class="btn btn-small" type="button" onclick="event.preventDefault(); event.stopPropagation();">Copy log</button>
+              <button id="clearLogBtn" class="btn btn-small" type="button" onclick="event.preventDefault(); event.stopPropagation();">Clear</button>
+            </div>
+          </summary>
+          <div id="logView" class="log-view"></div>
+        </details>
+      </section>
+
+      <section class="panel panel-watch">
+        <details class="panel-fold" open>
+          <summary class="panel-title">Watchlist Status</summary>
+          <div class="fold-body">
+            <div id="watchlistView" class="watch-table">
+              <p class="watch-empty">Start the bot to see live stock status per item.</p>
+            </div>
+            <p id="pollModeHint" class="field-desc"></p>
+          </div>
+        </details>
+      </section>
+
+      <div class="grid">
+        <div class="col">
+          <section class="panel">
+            <details class="panel-fold" open>
+              <summary class="panel-title">Setup</summary>
+              <div class="fold-body">
+                <div class="checklist">
+                  <div class="check-item" id="chromeCheck">
+                    <span class="dot"></span>
+                    <div>
+                      <strong>Chrome session</strong>
+                      <p id="chromeStatus">Auto-launches when you start the bot</p>
+                    </div>
+                  </div>
+                  <div class="check-item" id="loginCheck">
+                    <span class="dot"></span>
+                    <div>
+                      <strong>Walmart login</strong>
+                      <p id="loginStatus">One-time sign-in — saved between runs</p>
+                    </div>
+                  </div>
+                  <div class="check-item" id="discordCheck">
+                    <span class="dot"></span>
+                    <div>
+                      <strong>Discord alerts</strong>
+                      <p id="discordStatus">Add webhook in Product Settings</p>
+                    </div>
+                  </div>
+                </div>
+                <p class="setup-note">Click <strong>Start Bot</strong> — Chrome opens on Walmart. <strong>Email + password required</strong> in Account settings. MasterWal only alerts when <strong>Walmart.com</strong> sells at or below your max price (ignores 3rd party sellers). All items are checked in parallel — first Walmart hit opens the queue page immediately.</p>
+              </div>
+            </details>
+          </section>
+
+          <form id="productForm" class="settings-form">
+            <section class="panel">
+              <details class="panel-fold" open>
+                <summary class="panel-title">Product Settings</summary>
+                <div class="fold-body">
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="autoOpenQueueInput" checked />
+                    <span>Auto open queue — focus Chrome and open product page when stock is detected</span>
+                  </label>
+
+                    <div class="tcin-block">
+                    <div class="tcin-head">
+                      <span class="tcin-title">Item ID watchlist</span>
+                      <span class="hint">item # · max $ · description</span>
+                    </div>
+                    <div class="tcin-row tcin-row-head item-row-head" aria-hidden="true">
+                      <span>Item ID</span>
+                      <span>Max $</span>
+                      <span>Description</span>
+                      <span></span>
+                    </div>
+                    <div id="itemRows" class="tcin-rows"></div>
+                    <button type="button" id="addItemBtn" class="btn btn-add">+ Add item</button>
+                    <span class="field-desc">Item ID is the number at the end of the Walmart product URL. <strong>Max $</strong> is required — bot only triggers when Walmart sells at or below that price (3rd party listings are ignored).</span>
+                  </div>
+
+                  <label>
+                    Discord webhook
+                    <input id="discordWebhookInput" type="url" placeholder="https://discord.com/api/webhooks/..." />
+                  </label>
+                  <span class="field-desc">Stock alerts are sent here. Saved to <strong>.env</strong> when you save product settings.</span>
+
+                  <button type="submit" class="btn btn-secondary">Save Product Settings</button>
+                  <p id="productSaveMsg" class="save-msg"></p>
+                </div>
+              </details>
+            </section>
+          </form>
+
+          <form id="monitorForm" class="settings-form">
+            <section class="panel">
+              <details class="panel-fold" open>
+                <summary class="panel-title">Monitor Settings</summary>
+                <div class="fold-body">
+                  <label>
+                    Poll interval (ms)
+                    <input id="pollInput" type="number" min="1000" step="500" value="5000" />
+                  </label>
+
+                  <div class="row">
+                    <label>
+                      Fast poll (ms)
+                      <input id="fastPollInput" type="number" min="200" step="100" value="500" />
+                    </label>
+                    <label>
+                      Fast poll duration (min)
+                      <input id="fastPollDurationInput" type="number" min="1" max="60" value="5" />
+                    </label>
+                  </div>
+                  <span class="field-desc">Speeds up polling briefly when stock is detected, then returns to normal.</span>
+
+                  <label>
+                    Chrome debug URL <span class="hint">optional</span>
+                    <input id="chromeUrlInput" type="text" value="http://127.0.0.1:9223" />
+                  </label>
+
+                  <label class="checkbox-row schedule-row">
+                    <input type="checkbox" id="scheduleEnabledInput" />
+                    <span>Enable monitor schedule — auto-start and auto-stop bot in this window (dashboard must stay open)</span>
+                  </label>
+
+                  <div class="row">
+                    <label>
+                      Start time (EST)
+                      <input id="scheduleStartInput" type="time" value="03:00" />
+                    </label>
+                    <label>
+                      End time (EST)
+                      <input id="scheduleEndInput" type="time" value="05:00" />
+                    </label>
+                  </div>
+                  <p id="scheduleStatusNote" class="field-desc schedule-note"></p>
+
+                  <button type="submit" class="btn btn-secondary">Save Monitor Settings</button>
+                  <p id="monitorSaveMsg" class="save-msg"></p>
+                </div>
+              </details>
+            </section>
+          </form>
+
+          <form id="locationForm" class="settings-form">
+            <section class="panel">
+              <details class="panel-fold" open>
+                <summary class="panel-title">Location Settings</summary>
+                <div class="fold-body">
+                  <span class="field-desc">Your ship-to area — reserved for future stock refinements.</span>
+
+                  <div class="row">
+                    <label>
+                      ZIP
+                      <input id="zipInput" type="text" value="10001" />
+                    </label>
+                    <label>
+                      State
+                      <input id="stateInput" type="text" maxlength="2" value="NY" />
+                    </label>
+                  </div>
+
+                  <button type="submit" class="btn btn-secondary">Save Location Settings</button>
+                  <p id="locationSaveMsg" class="save-msg"></p>
+                </div>
+              </details>
+            </section>
+          </form>
+        </div>
+
+        <div class="col">
+          <section class="panel">
+            <details class="panel-fold" open>
+              <summary class="panel-title">Account</summary>
+              <div class="fold-body">
+                <p class="setup-note profile-note">Walmart email and password are <strong>required</strong>. Saved locally in <strong>.env</strong>. Password is never shown after saving — leave blank to keep the current value.</p>
+
+                <form id="profileForm" class="settings-form">
+                  <label>
+                    Walmart email
+                    <input id="profileEmailInput" type="email" autocomplete="username" placeholder="you@example.com" required />
+                  </label>
+                  <label>
+                    Walmart password
+                    <input id="profilePasswordInput" type="password" autocomplete="new-password" placeholder="Required for login" />
+                    <span id="passwordHint" class="field-hint"></span>
+                  </label>
+
+                  <button type="submit" class="btn btn-secondary">Save Account</button>
+                  <p id="profileSaveMsg" class="save-msg"></p>
+                </form>
+              </div>
+            </details>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+  <script src="/app.js?v=3"></script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+    "name": "masterwal",
+    "version": "1.0.0",
+    "description": "MasterWal - Walmart stock monitor with queue opener and dashboard",
+    "main": "src/index.js",
+    "scripts": {
+        "start": "node src/index.js",
+        "dashboard": "node src/dashboard.js",
+        "dev": "node --watch src/index.js",
+        "test": "echo \"Error: no test specified\" && exit 1"
+    },
+    "dependencies": {
+        "dotenv": "^16.6.1",
+        "express": "^4.22.2",
+        "pino": "^9.3.2",
+        "playwright": "^1.45.0",
+        "proxy-chain": "^2.7.1",
+        "puppeteer": "^25.3.0",
+        "puppeteer-extra": "^3.3.6",
+        "puppeteer-extra-plugin-stealth": "^2.11.2",
+        "winston": "^3.19.0"
+    },
+    "type": "commonjs"
+}

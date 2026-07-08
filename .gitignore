@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Runtime / logs
+logs/
+*.log
+
+# Chrome profiles & session data
+data/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Optional local tooling
+.agents/
+.codex/

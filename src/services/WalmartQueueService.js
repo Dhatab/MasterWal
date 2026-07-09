@@ -75,7 +75,32 @@ class WalmartQueueService {
             });
 
             await this.session.restoreBrowserWindow(page);
-            await delay(this.config.queuePageSettleMs || 1500);
+
+            const settleMs = this.config.queuePageSettleMs || 800;
+            await Promise.race([
+                page.waitForFunction(() => {
+                    const patterns = [
+                        /join\s*(the\s*)?queue/i,
+                        /get\s*in\s*line/i,
+                        /join\s*waiting\s*room/i,
+                        /enter\s*queue/i,
+                        /join\s*now/i,
+                    ];
+                    const candidates = [
+                        ...document.querySelectorAll('button, a[role="button"], [data-automation-id]'),
+                    ];
+                    for (const el of candidates) {
+                        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                        const text = (el.innerText || el.textContent || '').trim();
+                        const aria = el.getAttribute('aria-label') || '';
+                        const testId = el.getAttribute('data-automation-id') || '';
+                        const haystack = `${text} ${aria} ${testId}`;
+                        if (patterns.some((rx) => rx.test(haystack))) return true;
+                    }
+                    return false;
+                }, { timeout: settleMs }).catch(() => null),
+                delay(settleMs),
+            ]);
 
             const clickResult = await this.findAndClickQueueButton(page);
             this._openedItems.add(key);

@@ -181,7 +181,7 @@ class MasterWal {
         }
 
         if (isNewAlert && this.config.discordWebhook && !this.config.discordWebhook.includes('...')) {
-            await this.notifyDiscord(itemId, result, queueResult).catch(err => {
+            this.notifyDiscord(itemId, result, queueResult).catch(err => {
                 logger.warn('Discord notification failed', { error: err.message });
             });
         }

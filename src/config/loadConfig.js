@@ -45,7 +45,7 @@ function loadConfig() {
         scheduleTimezone: process.env.SCHEDULE_TIMEZONE || 'America/New_York',
         timeout: parseInt(process.env.TIMEOUT, 10) || 30000,
         stockBatchDelayMs: parseInt(process.env.STOCK_BATCH_DELAY_MS, 10) || 300,
-        queuePageSettleMs: parseInt(process.env.QUEUE_PAGE_SETTLE_MS, 10) || 1500,
+        queuePageSettleMs: parseInt(process.env.QUEUE_PAGE_SETTLE_MS, 10) || 800,
         itemMaxPrices: (() => {
             try {
                 const raw = process.env.ITEM_MAX_PRICES;

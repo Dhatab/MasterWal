@@ -115,7 +115,8 @@ function evaluateOffer(product, maxPrice) {
     }
 
     if (maxPrice != null && price == null) {
-        return { eligible: false, inStock: true, reason: 'price_unknown', ...base };
+        // Prefer opening on drop over missing a hit when price is missing from __NEXT_DATA__
+        return { eligible: true, inStock: true, reason: 'price_unknown', ...base };
     }
 
     return { eligible: true, inStock: true, reason: 'walmart_in_stock', ...base };

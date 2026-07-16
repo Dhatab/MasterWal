@@ -9,6 +9,7 @@ class SessionService {
         this.browser = null;
         this.page = null;
         this.apiWorkerPage = null;
+        this.monitorPages = [];
         this.debugUrl = null;
     }
 
@@ -108,12 +109,25 @@ class SessionService {
             }).catch(() => {});
         }
         await this.getApiWorkerPage();
-        logger.info('Session warmed — Walmart API worker ready');
+        const concurrency = Math.max(1, this.config.monitorConcurrency || 4);
+        await this.getOrCreateMonitorPages(concurrency);
+        logger.info(`Session warmed — ${concurrency} monitor page(s) ready for in-browser fetch`);
+    }
+
+    async ensurePageOnWalmart(page) {
+        if (!page || page.isClosed()) return;
+        const url = page.url() || '';
+        if (url.includes('walmart.com') && !url.startsWith('chrome://')) return;
+        await page.goto('https://www.walmart.com', {
+            waitUntil: 'domcontentloaded',
+            timeout: this.config.timeout,
+        }).catch(() => {});
     }
 
     async getApiWorkerPage() {
         await this.ensureBrowserAlive();
         if (this.apiWorkerPage && !this.apiWorkerPage.isClosed()) {
+            await this.ensurePageOnWalmart(this.apiWorkerPage);
             return this.apiWorkerPage;
         }
         this.apiWorkerPage = await this.browser.newPage();
@@ -123,6 +137,31 @@ class SessionService {
             timeout: this.config.timeout,
         }).catch(() => {});
         return this.apiWorkerPage;
+    }
+
+    /**
+     * Persistent page pool for stock monitoring. Reused across passes —
+     * do not open/close per item. Each page runs page.evaluate(fetch) safely
+     * (one evaluate at a time per page).
+     */
+    async getOrCreateMonitorPages(count) {
+        await this.ensureBrowserAlive();
+        const n = Math.max(1, count | 0);
+        this.monitorPages = (this.monitorPages || []).filter(p => p && !p.isClosed());
+
+        while (this.monitorPages.length < n) {
+            const page = await this.browser.newPage();
+            await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
+            await page.goto('https://www.walmart.com', {
+                waitUntil: 'domcontentloaded',
+                timeout: this.config.timeout,
+            }).catch(() => {});
+            this.monitorPages.push(page);
+        }
+
+        const pages = this.monitorPages.slice(0, n);
+        await Promise.all(pages.map(page => this.ensurePageOnWalmart(page)));
+        return pages;
     }
 
     async getQueuePage() {
@@ -156,6 +195,10 @@ class SessionService {
             await this.apiWorkerPage.close().catch(() => {});
             this.apiWorkerPage = null;
         }
+        for (const page of this.monitorPages || []) {
+            await page.close().catch(() => {});
+        }
+        this.monitorPages = [];
         if (!this.browser) return;
 
         await this.browser.disconnect();

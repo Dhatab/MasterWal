@@ -3,233 +3,236 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MasterWal Dashboard</title>
+  <title>MasterWal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css?v=5" />
 </head>
 <body>
-  <div class="layout">
-    <header class="header">
-      <div class="brand">
+  <div class="app">
+    <!-- ============ SIDEBAR ============ -->
+    <aside class="sidebar">
+      <div class="side-brand">
         <div class="brand-mark" aria-hidden="true">M</div>
-        <div>
-          <h1>MasterWal</h1>
-          <p class="subtitle">Walmart stock monitor &amp; queue opener</p>
+        <div class="side-brand-text">
+          <strong>MasterWal</strong>
+          <span>Walmart monitor</span>
         </div>
       </div>
-      <div class="header-actions">
+
+      <nav class="side-nav" aria-label="Sections">
+        <button type="button" class="nav-item active" data-page="dashboard">
+          <span class="nav-icon" aria-hidden="true">◎</span>
+          <span class="nav-label">Dashboard</span>
+        </button>
+
+        <p class="nav-section">Setup</p>
+
+        <button type="button" class="nav-item" data-page="products">
+          <span class="nav-num">1</span>
+          <span class="nav-label">Products</span>
+        </button>
+        <button type="button" class="nav-item" data-page="bot">
+          <span class="nav-num">2</span>
+          <span class="nav-label">Bot Settings</span>
+        </button>
+        <button type="button" class="nav-item" data-page="profile">
+          <span class="nav-num">3</span>
+          <span class="nav-label">Account</span>
+        </button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-save">
+          <button id="saveAllBtn" type="button" class="btn btn-secondary btn-save-all">Save all settings</button>
+          <p id="globalSaveMsg" class="save-msg save-msg-side"></p>
+        </div>
+        <div class="side-divider" aria-hidden="true"></div>
         <span id="botBadge" class="badge badge-stopped">Stopped</span>
-        <button id="startBtn" class="btn btn-primary">Start Bot</button>
-        <button id="stopBtn" class="btn btn-danger" disabled>Stop Bot</button>
+        <div class="side-controls">
+          <button id="startBtn" class="btn btn-primary">Start Bot</button>
+          <button id="stopBtn" class="btn btn-danger" disabled>Stop Bot</button>
+        </div>
       </div>
-    </header>
+    </aside>
 
-    <main class="content">
-      <section class="panel panel-log">
-        <details class="panel-fold log-fold" open>
-          <summary class="log-header">
-            <h2 class="panel-title">Live Activity</h2>
-            <div class="log-header-actions">
-              <button id="copyLogBtn" class="btn btn-small" type="button" onclick="event.preventDefault(); event.stopPropagation();">Copy log</button>
-              <button id="clearLogBtn" class="btn btn-small" type="button" onclick="event.preventDefault(); event.stopPropagation();">Clear</button>
+    <!-- ============ MAIN ============ -->
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <h1 id="pageTitle">Dashboard</h1>
+          <p id="pageSubtitle" class="topbar-sub">Live stock and queue activity</p>
+        </div>
+        <div class="status-chips">
+          <div class="check-item" id="chromeCheck">
+            <span class="dot"></span>
+            <div>
+              <strong>Chrome</strong>
+              <p id="chromeStatus">Auto-launches when you start the bot</p>
             </div>
-          </summary>
-          <div id="logView" class="log-view"></div>
-        </details>
-      </section>
-
-      <section class="panel panel-watch">
-        <details class="panel-fold" open>
-          <summary class="panel-title">Watchlist Status</summary>
-          <div class="fold-body">
-            <div id="watchlistView" class="watch-table">
-              <p class="watch-empty">Start the bot to see live stock status per item.</p>
-            </div>
-            <p id="pollModeHint" class="field-desc"></p>
           </div>
-        </details>
-      </section>
+          <div class="check-item" id="loginCheck">
+            <span class="dot"></span>
+            <div>
+              <strong>Login</strong>
+              <p id="loginStatus">One-time sign-in — saved between runs</p>
+            </div>
+          </div>
+        </div>
+      </header>
 
-      <div class="grid">
-        <div class="col">
-          <section class="panel">
-            <details class="panel-fold" open>
-              <summary class="panel-title">Setup</summary>
-              <div class="fold-body">
-                <div class="checklist">
-                  <div class="check-item" id="chromeCheck">
-                    <span class="dot"></span>
-                    <div>
-                      <strong>Chrome session</strong>
-                      <p id="chromeStatus">Auto-launches when you start the bot</p>
-                    </div>
-                  </div>
-                  <div class="check-item" id="loginCheck">
-                    <span class="dot"></span>
-                    <div>
-                      <strong>Walmart login</strong>
-                      <p id="loginStatus">One-time sign-in — saved between runs</p>
-                    </div>
-                  </div>
-                  <div class="check-item" id="discordCheck">
-                    <span class="dot"></span>
-                    <div>
-                      <strong>Discord alerts</strong>
-                      <p id="discordStatus">Add webhook in Product Settings</p>
-                    </div>
-                  </div>
-                </div>
-                <p class="setup-note">Click <strong>Start Bot</strong> — Chrome opens on Walmart. <strong>Email + password required</strong> in Account settings. MasterWal only alerts when <strong>Walmart.com</strong> sells at or below your max price (ignores 3rd party sellers). All items are checked in parallel — first Walmart hit opens the queue page immediately.</p>
+      <div class="pages">
+
+        <!-- ======== DASHBOARD ======== -->
+        <section id="page-dashboard" class="page active">
+          <div class="dash-grid">
+            <section class="panel panel-watch">
+              <div class="panel-head">
+                <h2 class="panel-title">Watchlist</h2>
+                <span id="pollModeHint" class="poll-hint"></span>
               </div>
-            </details>
-          </section>
+              <div id="watchlistView" class="watch-table">
+                <p class="watch-empty">Start the bot to see live stock and queue status for each item.</p>
+              </div>
+            </section>
 
+            <section class="panel panel-log">
+              <div class="panel-head log-head">
+                <h2 class="panel-title">Live Activity</h2>
+                <div class="log-header-actions">
+                  <button id="copyLogBtn" class="btn btn-small" type="button">Copy log</button>
+                  <button id="clearLogBtn" class="btn btn-small" type="button">Clear</button>
+                </div>
+              </div>
+              <div id="logView" class="log-view"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- ======== PRODUCTS ======== -->
+        <section id="page-products" class="page">
           <form id="productForm" class="settings-form">
             <section class="panel">
-              <details class="panel-fold" open>
-                <summary class="panel-title">Product Settings</summary>
-                <div class="fold-body">
-                  <label class="checkbox-row">
-                    <input type="checkbox" id="autoOpenQueueInput" checked />
-                    <span>Auto open queue — focus Chrome and open product page when stock is detected</span>
-                  </label>
-
-                    <div class="tcin-block">
-                    <div class="tcin-head">
-                      <span class="tcin-title">Item ID watchlist</span>
-                      <span class="hint">item # · max $ · description</span>
-                    </div>
-                    <div class="tcin-row tcin-row-head item-row-head" aria-hidden="true">
-                      <span>Item ID</span>
-                      <span>Max $</span>
-                      <span>Description</span>
-                      <span></span>
-                    </div>
-                    <div id="itemRows" class="tcin-rows"></div>
-                    <button type="button" id="addItemBtn" class="btn btn-add">+ Add item</button>
-                    <span class="field-desc">Item ID is the number at the end of the Walmart product URL. <strong>Max $</strong> is required — bot only triggers when Walmart sells at or below that price (3rd party listings are ignored).</span>
-                  </div>
-
-                  <label>
-                    Discord webhook
-                    <input id="discordWebhookInput" type="url" placeholder="https://discord.com/api/webhooks/..." />
-                  </label>
-                  <span class="field-desc">Stock alerts are sent here. Saved to <strong>.env</strong> when you save product settings.</span>
-
-                  <button type="submit" class="btn btn-secondary">Save Product Settings</button>
-                  <p id="productSaveMsg" class="save-msg"></p>
-                </div>
-              </details>
-            </section>
-          </form>
-
-          <form id="monitorForm" class="settings-form">
-            <section class="panel">
-              <details class="panel-fold" open>
-                <summary class="panel-title">Monitor Settings</summary>
-                <div class="fold-body">
-                  <label>
-                    Poll interval (ms)
-                    <input id="pollInput" type="number" min="1000" step="500" value="5000" />
-                  </label>
-
-                  <div class="row">
-                    <label>
-                      Fast poll (ms)
-                      <input id="fastPollInput" type="number" min="200" step="100" value="500" />
-                    </label>
-                    <label>
-                      Fast poll duration (min)
-                      <input id="fastPollDurationInput" type="number" min="1" max="60" value="5" />
-                    </label>
-                  </div>
-                  <span class="field-desc">Speeds up polling briefly when stock is detected, then returns to normal.</span>
-
-                  <label>
-                    Chrome debug URL <span class="hint">optional</span>
-                    <input id="chromeUrlInput" type="text" value="http://127.0.0.1:9223" />
-                  </label>
-
-                  <label class="checkbox-row schedule-row">
-                    <input type="checkbox" id="scheduleEnabledInput" />
-                    <span>Enable monitor schedule — auto-start and auto-stop bot in this window (dashboard must stay open)</span>
-                  </label>
-
-                  <div class="row">
-                    <label>
-                      Start time (EST)
-                      <input id="scheduleStartInput" type="time" value="03:00" />
-                    </label>
-                    <label>
-                      End time (EST)
-                      <input id="scheduleEndInput" type="time" value="05:00" />
-                    </label>
-                  </div>
-                  <p id="scheduleStatusNote" class="field-desc schedule-note"></p>
-
-                  <button type="submit" class="btn btn-secondary">Save Monitor Settings</button>
-                  <p id="monitorSaveMsg" class="save-msg"></p>
-                </div>
-              </details>
-            </section>
-          </form>
-
-          <form id="locationForm" class="settings-form">
-            <section class="panel">
-              <details class="panel-fold" open>
-                <summary class="panel-title">Location Settings</summary>
-                <div class="fold-body">
-                  <span class="field-desc">Your ship-to area — reserved for future stock refinements.</span>
-
-                  <div class="row">
-                    <label>
-                      ZIP
-                      <input id="zipInput" type="text" value="10001" />
-                    </label>
-                    <label>
-                      State
-                      <input id="stateInput" type="text" maxlength="2" value="NY" />
-                    </label>
-                  </div>
-
-                  <button type="submit" class="btn btn-secondary">Save Location Settings</button>
-                  <p id="locationSaveMsg" class="save-msg"></p>
-                </div>
-              </details>
-            </section>
-          </form>
-        </div>
-
-        <div class="col">
-          <section class="panel">
-            <details class="panel-fold" open>
-              <summary class="panel-title">Account</summary>
-              <div class="fold-body">
-                <p class="setup-note profile-note">Walmart email and password are <strong>required</strong>. Saved locally in <strong>.env</strong>. Password is never shown after saving — leave blank to keep the current value.</p>
-
-                <form id="profileForm" class="settings-form">
-                  <label>
-                    Walmart email
-                    <input id="profileEmailInput" type="email" autocomplete="username" placeholder="you@example.com" required />
-                  </label>
-                  <label>
-                    Walmart password
-                    <input id="profilePasswordInput" type="password" autocomplete="new-password" placeholder="Required for login" />
-                    <span id="passwordHint" class="field-hint"></span>
-                  </label>
-
-                  <button type="submit" class="btn btn-secondary">Save Account</button>
-                  <p id="profileSaveMsg" class="save-msg"></p>
-                </form>
+              <div class="page-intro">
+                <h2>What do you want to watch?</h2>
+                <p>Add each Walmart item (SKU) you want the bot to monitor. The moment Walmart puts one live — in stock or in a drop queue — MasterWal opens it and joins the queue automatically. Turn an item <strong>Off</strong> to skip it without deleting.</p>
               </div>
-            </details>
-          </section>
-        </div>
+
+              <div class="tcin-block">
+                <div class="tcin-scroll">
+                  <div class="tcin-row tcin-row-head" aria-hidden="true">
+                    <span title="Monitor this item">On</span>
+                    <span>SKU</span>
+                    <span>Description</span>
+                    <span></span>
+                  </div>
+                  <div id="skuRows" class="tcin-rows"></div>
+                </div>
+                <div class="tcin-actions">
+                  <button type="button" id="addSkuBtn" class="btn btn-add">+ Add item</button>
+                  <button type="button" id="exportSkusBtn" class="btn btn-small">Export list</button>
+                  <button type="button" id="importSkusBtn" class="btn btn-small">Import list</button>
+                  <input type="file" id="importSkusFile" accept=".csv,.txt,.json,text/csv,text/plain,application/json" hidden />
+                </div>
+                <span class="field-desc"><strong>SKU</strong> is the number at the end of the Walmart product URL (e.g. <code>/ip/.../19620004893</code>). <strong>Import</strong> reads a CSV or text file: <code>SKU,Description</code> (one per line). <strong>Export</strong> saves your current list.</span>
+              </div>
+
+              <p id="productSaveMsg" class="save-msg"></p>
+            </section>
+          </form>
+        </section>
+
+        <!-- ======== BOT SETTINGS ======== -->
+        <section id="page-bot" class="page">
+          <div class="page-intro page-intro-standalone">
+            <h2>How should the bot run?</h2>
+            <p>Control how fast it checks stock, whether it opens the queue automatically, and whether it starts on a schedule.</p>
+          </div>
+
+          <form id="botForm" class="settings-form">
+            <div class="settings-grid">
+              <section class="panel widget">
+                <p class="form-section-title">Queue</p>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="autoOpenQueueInput" checked />
+                  <span>Auto open queue</span>
+                </label>
+                <span class="field-desc">When on, the moment a drop signal is detected the bot opens the product page, pushes through "getting this item ready" traffic, and joins the waiting room — leaving the tab open. Turn off to only log and alert.</span>
+              </section>
+
+              <section class="panel widget">
+                <p class="form-section-title">Monitor speed</p>
+                <label>
+                  Poll interval (ms)
+                  <input id="pollInput" type="number" min="500" step="500" value="2000" />
+                </label>
+                <div class="row">
+                  <label>
+                    Fast poll (ms)
+                    <input id="fastPollInput" type="number" min="200" step="100" value="500" />
+                  </label>
+                  <label>
+                    Fast poll (min)
+                    <input id="fastPollDurationInput" type="number" min="1" max="60" value="10" />
+                  </label>
+                </div>
+                <span class="field-desc">Normal checks run every <strong>poll interval</strong>. The moment a drop signal fires, the bot speeds up to <strong>fast poll</strong> for the set number of minutes, then eases back.</span>
+              </section>
+
+              <section class="panel widget col-span-2">
+                <p class="form-section-title">Schedule</p>
+                <label class="checkbox-row schedule-row">
+                  <input type="checkbox" id="scheduleEnabledInput" />
+                  <span>Auto start &amp; stop on a schedule</span>
+                </label>
+                <div class="row">
+                  <label>
+                    Start (EST)
+                    <input id="scheduleStartInput" type="time" value="03:00" />
+                  </label>
+                  <label>
+                    End (EST)
+                    <input id="scheduleEndInput" type="time" value="05:00" />
+                  </label>
+                </div>
+                <p id="scheduleStatusNote" class="field-desc schedule-note"></p>
+                <span class="field-desc">Times are Eastern (America/New_York). The dashboard must stay open for the schedule to run. Leave off to start the bot manually.</span>
+              </section>
+            </div>
+            <p id="botSaveMsg" class="save-msg"></p>
+          </form>
+        </section>
+
+        <!-- ======== ACCOUNT ======== -->
+        <section id="page-profile" class="page">
+          <div class="page-intro page-intro-standalone">
+            <h2>Your Walmart account</h2>
+            <p>Saved locally in your <strong>.env</strong> file — used to sign in to Walmart so you can join drop queues. The password is hidden after saving; leave it blank to keep the current value.</p>
+          </div>
+
+          <form id="profileForm" class="settings-form">
+            <div class="settings-grid">
+              <section class="panel widget col-span-2">
+                <p class="form-section-title">Walmart account</p>
+                <label>
+                  Email
+                  <input id="profileEmailInput" type="email" autocomplete="username" placeholder="you@example.com" />
+                </label>
+                <label>
+                  Password
+                  <input id="profilePasswordInput" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password" />
+                  <span id="passwordHint" class="field-hint"></span>
+                </label>
+              </section>
+            </div>
+            <p id="profileSaveMsg" class="save-msg"></p>
+          </form>
+        </section>
+
       </div>
     </main>
   </div>
-  <script src="/app.js?v=3"></script>
+  <script src="/app.js?v=5"></script>
 </body>
 </html>

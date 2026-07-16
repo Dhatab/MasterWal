@@ -10,4 +10,4 @@ if errorlevel 1 (
 )
 
 start "" cmd /c "timeout /t 2 /nobreak >nul && start http://localhost:3848"
-npm run dashboard
+node src/dashboard.js

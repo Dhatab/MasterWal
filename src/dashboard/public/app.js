@@ -1,6 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DASHBOARD_UI_VERSION = 'v3';
-
+const DASHBOARD_UI_VERSION = 'v5';
 console.info(`[MasterWal] dashboard UI ${DASHBOARD_UI_VERSION}`);
 
 const logView = $('logView');
@@ -8,44 +7,59 @@ const botBadge = $('botBadge');
 const startBtn = $('startBtn');
 const stopBtn = $('stopBtn');
 const productForm = $('productForm');
-const monitorForm = $('monitorForm');
-const locationForm = $('locationForm');
+const botForm = $('botForm');
 const profileForm = $('profileForm');
+const skuRows = $('skuRows');
 
 let productDirty = false;
-let monitorDirty = false;
-let locationDirty = false;
+let botDirty = false;
 let profileDirty = false;
-let settingsSaveInFlight = false;
+let saveInFlight = false;
 
-function markProductDirty() {
-  productDirty = true;
-  $('productSaveMsg').textContent = '';
+/* ================================================================
+   Sidebar navigation
+   ================================================================ */
+
+const PAGE_META = {
+  dashboard: { title: 'Dashboard', subtitle: 'Live stock and queue activity' },
+  products: { title: 'Products', subtitle: 'Item SKUs the bot watches' },
+  bot: { title: 'Bot Settings', subtitle: 'Monitor speed, queue, and schedule' },
+  profile: { title: 'Account', subtitle: 'Walmart sign-in for queue joins' },
+};
+
+function showPage(page) {
+  for (const btn of document.querySelectorAll('.nav-item')) {
+    btn.classList.toggle('active', btn.dataset.page === page);
+  }
+  for (const sec of document.querySelectorAll('.page')) {
+    sec.classList.toggle('active', sec.id === `page-${page}`);
+  }
+  const meta = PAGE_META[page] || PAGE_META.dashboard;
+  $('pageTitle').textContent = meta.title;
+  $('pageSubtitle').textContent = meta.subtitle;
 }
 
-function markMonitorDirty() {
-  monitorDirty = true;
-  $('monitorSaveMsg').textContent = '';
+for (const btn of document.querySelectorAll('.nav-item')) {
+  btn.addEventListener('click', () => showPage(btn.dataset.page));
 }
 
-function markLocationDirty() {
-  locationDirty = true;
-  $('locationSaveMsg').textContent = '';
+/* ================================================================
+   Dirty tracking
+   ================================================================ */
+
+productForm.addEventListener('input', () => { productDirty = true; $('productSaveMsg').textContent = ''; });
+productForm.addEventListener('change', () => { productDirty = true; });
+botForm.addEventListener('input', () => { botDirty = true; $('botSaveMsg').textContent = ''; });
+botForm.addEventListener('change', () => { botDirty = true; });
+profileForm.addEventListener('input', () => { profileDirty = true; $('profileSaveMsg').textContent = ''; });
+
+function isEditing(form) {
+  return form.contains(document.activeElement);
 }
 
-productForm.addEventListener('input', markProductDirty);
-productForm.addEventListener('change', markProductDirty);
-productForm.addEventListener('paste', markProductDirty);
-monitorForm.addEventListener('input', markMonitorDirty);
-monitorForm.addEventListener('change', markMonitorDirty);
-monitorForm.addEventListener('paste', markMonitorDirty);
-locationForm.addEventListener('input', markLocationDirty);
-locationForm.addEventListener('change', markLocationDirty);
-locationForm.addEventListener('paste', markLocationDirty);
-profileForm.addEventListener('input', () => {
-  profileDirty = true;
-  $('profileSaveMsg').textContent = '';
-});
+/* ================================================================
+   Log
+   ================================================================ */
 
 function appendLog(entry) {
   const line = document.createElement('div');
@@ -70,29 +84,39 @@ function maskEmail(email) {
   return `${masked}@${domain}`;
 }
 
-const itemRows = $('itemRows');
+/* ================================================================
+   Product (SKU) rows
+   ================================================================ */
 
-function createItemRow(itemId = '', label = '', maxPrice = '') {
+function createSkuRow(sku = '', label = '', enabled = true) {
   const row = document.createElement('div');
-  row.className = 'tcin-row item-row';
+  row.className = `tcin-row${enabled ? '' : ' tcin-disabled'}`;
+
+  const toggle = document.createElement('label');
+  toggle.className = 'tcin-enabled';
+  toggle.title = 'Watch this item';
+  const toggleInput = document.createElement('input');
+  toggleInput.type = 'checkbox';
+  toggleInput.className = 'tcin-enabled-input';
+  toggleInput.checked = enabled !== false;
+  const toggleTrack = document.createElement('span');
+  toggleTrack.className = 'tcin-enabled-track';
+  toggle.append(toggleInput, toggleTrack);
+  toggleInput.addEventListener('change', () => {
+    row.classList.toggle('tcin-disabled', !toggleInput.checked);
+    productDirty = true;
+  });
 
   const num = document.createElement('input');
   num.type = 'text';
   num.className = 'tcin-num';
   num.placeholder = '19620004893';
   num.inputMode = 'numeric';
-  num.value = itemId;
-
-  const maxInput = document.createElement('input');
-  maxInput.type = 'text';
-  maxInput.className = 'item-max-price';
-  maxInput.inputMode = 'decimal';
-  maxInput.placeholder = '59.99';
-  maxInput.value = maxPrice !== '' && maxPrice != null ? String(maxPrice) : '';
+  num.value = sku;
 
   const desc = document.createElement('input');
   desc.type = 'text';
-  desc.className = 'tcin-label';
+  desc.className = 'tcin-desc';
   desc.placeholder = 'Description (optional)';
   desc.value = label;
 
@@ -104,146 +128,198 @@ function createItemRow(itemId = '', label = '', maxPrice = '') {
   remove.textContent = '\u00d7';
   remove.addEventListener('click', () => {
     row.remove();
-    if (!itemRows.children.length) itemRows.appendChild(createItemRow());
-    markProductDirty();
+    if (!skuRows.children.length) skuRows.appendChild(createSkuRow());
+    productDirty = true;
   });
 
-  row.append(num, maxInput, desc, remove);
+  row.append(toggle, num, desc, remove);
   return row;
 }
 
-function fillItemRows(itemIds, labels, maxPrices = {}) {
-  itemRows.innerHTML = '';
+function fillSkuRows(itemIds, labels = {}, disabled = []) {
+  skuRows.innerHTML = '';
+  const disabledSet = new Set((disabled || []).map(String));
   const list = (itemIds && itemIds.length) ? itemIds : [''];
   for (const t of list) {
     const key = String(t);
-    const max = (maxPrices || {})[key] ?? (maxPrices || {})[t];
-    itemRows.appendChild(createItemRow(key, (labels || {})[key] || (labels || {})[t] || '', max ?? ''));
+    skuRows.appendChild(createSkuRow(key, labels?.[key] || '', !disabledSet.has(key)));
   }
 }
 
-function mergeMaxPricesFromForm(base = {}) {
-  const merged = { ...base };
-  for (const row of itemRows.querySelectorAll('.item-row')) {
-    const id = row.querySelector('.tcin-num')?.value?.trim();
-    if (!id) continue;
-    const max = parseFloat(row.querySelector('.item-max-price')?.value);
-    if (Number.isFinite(max)) merged[id] = max;
-  }
-  return merged;
-}
-
-function dedupeItemIds(itemIds) {
-  const seen = new Set();
-  const out = [];
-  for (const t of itemIds) {
-    const key = String(t).trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(key);
-  }
-  return out;
-}
-
-function collectItems() {
+function collectProducts() {
   const itemIds = [];
   const itemLabels = {};
-  const itemMaxPrices = {};
-  for (const row of itemRows.querySelectorAll('.item-row')) {
-    const t = row.querySelector('.tcin-num').value.trim();
-    if (!t) continue;
-    itemIds.push(t);
-    const label = row.querySelector('.tcin-label').value.trim();
-    if (label) itemLabels[t] = label;
-    const maxRaw = row.querySelector('.item-max-price').value;
-    const max = parseFloat(maxRaw);
-    if (Number.isFinite(max)) itemMaxPrices[t] = max;
+  const itemDisabled = [];
+  const seen = new Set();
+  for (const row of skuRows.querySelectorAll('.tcin-row')) {
+    const sku = row.querySelector('.tcin-num').value.trim();
+    if (!sku || seen.has(sku)) continue;
+    seen.add(sku);
+    itemIds.push(sku);
+    const label = row.querySelector('.tcin-desc').value.trim();
+    if (label) itemLabels[sku] = label;
+    const enabled = row.querySelector('.tcin-enabled-input').checked;
+    if (!enabled) itemDisabled.push(sku);
   }
-  return { itemIds: dedupeItemIds(itemIds), itemLabels, itemMaxPrices };
+  return { itemIds, itemLabels, itemDisabled };
 }
 
-function collectAllSettings() {
-  const { itemIds, itemLabels, itemMaxPrices } = collectItems();
-  return {
-    itemIds,
-    itemLabels,
-    itemMaxPrices,
-    autoOpenQueue: $('autoOpenQueueInput').checked,
-    discordWebhook: $('discordWebhookInput').value.trim(),
-    pollInterval: parseInt($('pollInput').value, 10),
-    fastPollIntervalMs: parseInt($('fastPollInput').value, 10) || 500,
-    fastPollDurationMin: parseInt($('fastPollDurationInput').value, 10) || 5,
-    zip: $('zipInput').value.trim(),
-    state: $('stateInput').value.trim().toUpperCase(),
-    chromeDebugUrl: $('chromeUrlInput').value.trim(),
-    scheduleEnabled: $('scheduleEnabledInput').checked,
-    scheduleStart: $('scheduleStartInput').value || '03:00',
-    scheduleEnd: $('scheduleEndInput').value || '05:00',
-    scheduleTimezone: 'America/New_York',
-  };
-}
-
-$('addItemBtn').addEventListener('click', () => {
-  const row = createItemRow();
-  itemRows.appendChild(row);
+$('addSkuBtn').addEventListener('click', () => {
+  const row = createSkuRow();
+  skuRows.appendChild(row);
   row.querySelector('.tcin-num').focus();
-  markProductDirty();
+  productDirty = true;
 });
 
-function fillProductSettings(settings) {
-  const itemIds = dedupeItemIds(settings.itemIds || []);
-  fillItemRows(itemIds, settings.itemLabels, settings.itemMaxPrices || {});
-  $('autoOpenQueueInput').checked = settings.autoOpenQueue !== false;
-  $('discordWebhookInput').value = settings.discordWebhook || '';
+/* ================================================================
+   Import / Export SKUs
+   ================================================================ */
+
+$('exportSkusBtn').addEventListener('click', () => {
+  const { itemIds, itemLabels, itemDisabled } = collectProducts();
+  const disabledSet = new Set(itemDisabled.map(String));
+  const lines = ['SKU,Description,Enabled'];
+  for (const sku of itemIds) {
+    const label = (itemLabels[sku] || '').replace(/"/g, '""');
+    const cell = /[",]/.test(label) ? `"${label}"` : label;
+    lines.push(`${sku},${cell},${disabledSet.has(sku) ? 'off' : 'on'}`);
+  }
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `masterwal-skus-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+});
+
+$('importSkusBtn').addEventListener('click', () => $('importSkusFile').click());
+
+function parseCsvLine(line) {
+  const out = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else cur += ch;
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      out.push(cur); cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out.map((c) => c.trim());
 }
 
-function fillMonitorSettings(settings) {
-  $('pollInput').value = settings.pollInterval || 5000;
+function parseImport(text) {
+  const trimmed = text.trim();
+  const items = [];
+  const seen = new Set();
+  const push = (sku, label, enabled) => {
+    const id = String(sku || '').replace(/[^0-9]/g, '');
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    items.push({ sku: id, label: label || '', enabled: enabled !== false });
+  };
+
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const data = JSON.parse(trimmed);
+      const arr = Array.isArray(data) ? data : (data.items || data.itemIds || []);
+      for (const entry of arr) {
+        if (typeof entry === 'string' || typeof entry === 'number') push(entry, '', true);
+        else push(entry.sku || entry.itemId || entry.id, entry.description || entry.label || entry.name, entry.enabled);
+      }
+      if (items.length) return items;
+    } catch {
+      // fall through to line parsing
+    }
+  }
+
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const cells = parseCsvLine(line);
+    const first = (cells[0] || '').toLowerCase();
+    if (first === 'sku' || first === 'tcin' || first === 'item' || first === 'itemid') continue;
+    const enabledCell = (cells[2] || '').toLowerCase();
+    const enabled = !(enabledCell === 'off' || enabledCell === 'false' || enabledCell === 'no' || enabledCell === '0');
+    push(cells[0], cells[1] || '', enabled);
+  }
+  return items;
+}
+
+$('importSkusFile').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  const items = parseImport(text);
+  e.target.value = '';
+  if (!items.length) {
+    $('productSaveMsg').className = 'save-msg error';
+    $('productSaveMsg').textContent = 'No valid SKUs found in that file.';
+    return;
+  }
+  fillSkuRows(items.map((i) => i.sku), Object.fromEntries(items.map((i) => [i.sku, i.label])), items.filter((i) => !i.enabled).map((i) => i.sku));
+  productDirty = true;
+  $('productSaveMsg').className = 'save-msg';
+  $('productSaveMsg').textContent = `Imported ${items.length} item(s) — review and Save.`;
+});
+
+/* ================================================================
+   Fill settings into forms
+   ================================================================ */
+
+function fillProductSettings(settings) {
+  fillSkuRows(settings.itemIds || [], settings.itemLabels || {}, settings.itemDisabled || []);
+}
+
+function fillBotSettings(settings) {
+  $('autoOpenQueueInput').checked = settings.autoOpenQueue !== false;
+  $('pollInput').value = settings.pollInterval || 2000;
   $('fastPollInput').value = settings.fastPollIntervalMs || 500;
-  $('fastPollDurationInput').value = settings.fastPollDurationMin || 5;
-  $('chromeUrlInput').value = settings.chromeDebugUrl || 'http://127.0.0.1:9223';
+  $('fastPollDurationInput').value = settings.fastPollDurationMin || 10;
   $('scheduleEnabledInput').checked = !!settings.scheduleEnabled;
   $('scheduleStartInput').value = settings.scheduleStart || '03:00';
   $('scheduleEndInput').value = settings.scheduleEnd || '05:00';
 }
 
-function updateScheduleNote(schedule, botState) {
-  const note = $('scheduleStatusNote');
-  if (!note) return;
-  if (!schedule?.enabled) {
-    note.textContent = 'Schedule off — use Start Bot manually anytime.';
-    note.classList.remove('schedule-active', 'schedule-paused');
-    return;
-  }
-  note.textContent = schedule.message || '';
-  note.classList.toggle('schedule-active', !!schedule.withinWindow && botState === 'running' && !schedule.paused);
-  note.classList.toggle('schedule-paused', !!schedule.paused);
+function fillProfile(profile) {
+  $('profileEmailInput').value = profile.walmartEmail || '';
+  $('profilePasswordInput').value = '';
+  $('passwordHint').textContent = profile.hasPassword ? 'Password saved' : 'Password required before starting bot';
 }
 
-function fillLocationSettings(settings) {
-  $('zipInput').value = settings.zip || '10001';
-  $('stateInput').value = settings.state || 'NY';
-}
-
-function fillSettings(settings) {
-  fillProductSettings(settings);
-  fillMonitorSettings(settings);
-  fillLocationSettings(settings);
-}
+/* ================================================================
+   Watchlist + status
+   ================================================================ */
 
 const PHASE_LABELS = {
   watching: 'Watching',
-  walmart_hit: 'Walmart hit',
-  skip: '3rd party / over max',
+  walmart_hit: 'Walmart live',
+  queue_detected: 'Queue detected',
+  getting_ready: 'Getting ready',
   queue_opened: 'Queue opened',
+  soft_blocked: 'Blocked (retrying)',
+  skip: '3rd party',
 };
 
 function stockLabel(row) {
-  if (row.stockInStock) return 'Walmart OK';
+  if (row.stockInStock) return 'Walmart live';
   if (row.stockReason === 'third_party_seller') {
     return row.sellerName ? `3rd party (${row.sellerName})` : '3rd party';
   }
-  if (row.stockReason === 'price_above_max') return 'Over max';
+  if (row.stockReason === 'queue_detected' || row.stockReason === 'queue_redirect') return 'Queue';
+  if (row.stockReason === 'getting_ready') return 'Getting ready';
+  if (row.stockReason === 'soft_blocked') return 'Blocked';
+  if (row.stockReason === 'pending') return 'Pending';
   return `OOS (${row.stockReason})`;
 }
 
@@ -263,15 +339,16 @@ function renderWatchlistStatus(bot, settings) {
         price: null,
       }));
 
-  if (!rows.length) {
-    view.innerHTML = '<p class="watch-empty">Add item IDs in Product Settings.</p>';
+  const isLive = bot.state === 'running' || bot.state === 'starting';
+  if (!isLive) {
+    view.innerHTML = '<p class="watch-empty">Start the bot to see live stock and queue status per item.</p>';
     hint.textContent = '';
+    hint.classList.remove('fast-active');
     return;
   }
 
-  const isLive = bot.state === 'running' || bot.state === 'starting';
-  if (!isLive) {
-    view.innerHTML = '<p class="watch-empty">Start the bot to see live stock status per item.</p>';
+  if (!rows.length) {
+    view.innerHTML = '<p class="watch-empty">Add item SKUs on the Products page.</p>';
     hint.textContent = '';
     return;
   }
@@ -283,8 +360,7 @@ function renderWatchlistStatus(bot, settings) {
       <tr>
         <th>Item</th>
         <th>Listing</th>
-        <th>Price / Max</th>
-        <th>Status</th>
+        <th>Price</th>
       </tr>
     </thead>
   `;
@@ -298,16 +374,14 @@ function renderWatchlistStatus(bot, settings) {
     const phaseText = PHASE_LABELS[row.phase] || row.phase;
     const displayName = row.name || row.label || '';
     const priceText = row.price != null ? `$${row.price}` : '—';
-    const maxText = row.maxPrice != null ? `$${row.maxPrice}` : '—';
 
     tr.innerHTML = `
       <td>
         <span class="watch-tcin">${row.itemId}</span>
-        ${displayName ? `<span class="watch-label">${displayName}</span>` : ''}
+        ${displayName ? `<span class="watch-label">${escapeHtml(displayName)}</span>` : ''}
       </td>
-      <td><span class="watch-pill ${stockClass}">${stockText}</span></td>
-      <td>${priceText} / ${maxText}</td>
-      <td><span class="watch-pill ${phaseClass}">${phaseText}</span></td>
+      <td><span class="watch-pill ${stockClass}">${escapeHtml(stockText)}</span> <span class="watch-pill ${phaseClass}">${escapeHtml(phaseText)}</span></td>
+      <td>${priceText}</td>
     `;
     tbody.appendChild(tr);
   }
@@ -317,21 +391,19 @@ function renderWatchlistStatus(bot, settings) {
   view.appendChild(table);
 
   if (runtime?.fastPollActive) {
-    hint.textContent = `Fast poll active — checking every ${runtime.currentPollIntervalMs}ms`;
+    hint.textContent = `Fast poll — every ${runtime.currentPollIntervalMs}ms`;
     hint.classList.add('fast-active');
   } else if (bot.state === 'starting') {
     hint.textContent = 'Starting monitor…';
     hint.classList.remove('fast-active');
   } else {
-    hint.textContent = `Parallel poll — every ${runtime?.currentPollIntervalMs || settings.pollInterval || 5000}ms (all items at once)`;
+    hint.textContent = `Polling every ${runtime?.currentPollIntervalMs || settings.pollInterval || 2000}ms`;
     hint.classList.remove('fast-active');
   }
 }
 
-function fillProfile(profile) {
-  $('profileEmailInput').value = profile.walmartEmail || '';
-  $('profilePasswordInput').value = '';
-  $('passwordHint').textContent = profile.hasPassword ? 'Password saved' : 'Password required before starting bot';
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 function updateChromeCheck(chrome, bot) {
@@ -339,13 +411,13 @@ function updateChromeCheck(chrome, bot) {
   el.classList.remove('ok', 'bad', 'pending');
   if (bot.state === 'running' && chrome.connected) {
     el.classList.add('ok');
-    $('chromeStatus').textContent = `Running — ${chrome.browser || 'Chrome'} (saved profile)`;
+    $('chromeStatus').textContent = `Running — ${chrome.browser || 'Chrome'}`;
   } else if (chrome.connected) {
     el.classList.add('ok');
     $('chromeStatus').textContent = 'Chrome ready — click Start Bot';
   } else {
     el.classList.add('pending');
-    $('chromeStatus').textContent = 'Will open automatically when you start the bot';
+    $('chromeStatus').textContent = 'Opens automatically on Start';
   }
 }
 
@@ -363,41 +435,42 @@ function updateLoginCheck(bot, settings) {
     $('loginStatus').textContent = `Credentials saved — ${maskEmail(settings.walmartEmail)}`;
   } else {
     el.classList.add('bad');
-    $('loginStatus').textContent = 'Add Walmart email + password in Account settings';
+    $('loginStatus').textContent = 'Add email + password on Account';
   }
 }
 
-function updateDiscordCheck(settings) {
-  const el = $('discordCheck');
-  el.classList.remove('ok', 'bad', 'pending');
-  if (settings.discordConfigured) {
-    el.classList.add('ok');
-    $('discordStatus').textContent = 'Webhook configured — alerts will send on stock';
-  } else {
-    el.classList.add('pending');
-    $('discordStatus').textContent = 'Add Discord webhook in Product Settings';
+function updateScheduleNote(schedule, botState) {
+  const note = $('scheduleStatusNote');
+  if (!note) return;
+  if (!schedule?.enabled) {
+    note.textContent = 'Schedule off — use Start Bot manually anytime.';
+    note.classList.remove('schedule-active', 'schedule-paused');
+    return;
   }
+  note.textContent = schedule.message || '';
+  note.classList.toggle('schedule-active', !!schedule.withinWindow && botState === 'running' && !schedule.paused);
+  note.classList.toggle('schedule-paused', !!schedule.paused);
 }
+
+/* ================================================================
+   Status polling
+   ================================================================ */
 
 async function refreshStatus() {
   const res = await fetch('/api/status');
   const data = await res.json();
   setBadge(data.bot.state);
-  if (!productDirty && !settingsSaveInFlight && !productForm.contains(document.activeElement)) {
+  if (!productDirty && !saveInFlight && !isEditing(productForm)) {
     fillProductSettings(data.settings);
   }
-  if (!monitorDirty && !settingsSaveInFlight && !monitorForm.contains(document.activeElement)) {
-    fillMonitorSettings(data.settings);
+  if (!botDirty && !saveInFlight && !isEditing(botForm)) {
+    fillBotSettings(data.settings);
   }
-  if (!locationDirty && !settingsSaveInFlight && !locationForm.contains(document.activeElement)) {
-    fillLocationSettings(data.settings);
-  }
-  if (!profileDirty && data.profile) {
+  if (!profileDirty && !isEditing(profileForm) && data.profile) {
     fillProfile(data.profile);
   }
   updateChromeCheck(data.chrome, data.bot);
   updateLoginCheck(data.bot, data.settings);
-  updateDiscordCheck(data.settings);
   updateScheduleNote(data.schedule, data.bot.state);
   renderWatchlistStatus(data.bot, data.settings);
 }
@@ -411,45 +484,48 @@ async function loadHistory() {
 
 function connectLogStream() {
   const source = new EventSource('/api/logs/stream');
-  source.onmessage = (event) => {
-    appendLog(JSON.parse(event.data));
-  };
+  source.onmessage = (event) => appendLog(JSON.parse(event.data));
   source.onerror = () => {
     source.close();
     setTimeout(connectLogStream, 3000);
   };
 }
 
-async function saveSettings(msgEl, clearDirty) {
-  const currentRes = await fetch('/api/settings');
-  const current = await currentRes.json();
-  let body = collectAllSettings();
-  body.itemMaxPrices = mergeMaxPricesFromForm({ ...(current.itemMaxPrices || {}), ...(body.itemMaxPrices || {}) });
-  if (!body.itemIds.length) {
-    body.itemIds = current.itemIds || [];
-    body.itemLabels = { ...(current.itemLabels || {}), ...(body.itemLabels || {}) };
-  }
-  body = {
-    ...current,
-    ...body,
-    itemLabels: { ...(current.itemLabels || {}), ...(body.itemLabels || {}) },
-    itemMaxPrices: body.itemMaxPrices,
+async function loadSettings() {
+  const res = await fetch('/api/settings');
+  const settings = await res.json();
+  fillProductSettings(settings);
+  fillBotSettings(settings);
+}
+
+/* ================================================================
+   Saving
+   ================================================================ */
+
+function collectSettingsBody() {
+  const { itemIds, itemLabels, itemDisabled } = collectProducts();
+  return {
+    itemIds,
+    itemLabels,
+    itemDisabled,
+    autoOpenQueue: $('autoOpenQueueInput').checked,
+    pollInterval: parseInt($('pollInput').value, 10) || 2000,
+    fastPollIntervalMs: parseInt($('fastPollInput').value, 10) || 500,
+    fastPollDurationMin: parseInt($('fastPollDurationInput').value, 10) || 10,
+    scheduleEnabled: $('scheduleEnabledInput').checked,
+    scheduleStart: $('scheduleStartInput').value || '03:00',
+    scheduleEnd: $('scheduleEndInput').value || '05:00',
+    scheduleTimezone: 'America/New_York',
   };
+}
+
+async function saveSettings(msgEl) {
+  const body = collectSettingsBody();
   if (!body.itemIds.length) {
-    msgEl.style.color = '#f87171';
-    msgEl.textContent = 'Add at least one item ID';
+    if (msgEl) { msgEl.className = 'save-msg error'; msgEl.textContent = 'Add at least one SKU'; }
     return false;
   }
-  const missingMax = body.itemIds.filter((id) => {
-    const key = String(id);
-    return body.itemMaxPrices?.[key] == null && body.itemMaxPrices?.[id] == null;
-  });
-  if (missingMax.length) {
-    msgEl.style.color = '#f87171';
-    msgEl.textContent = `Set max price for: ${missingMax.join(', ')}`;
-    return false;
-  }
-  settingsSaveInFlight = true;
+  saveInFlight = true;
   try {
     const res = await fetch('/api/settings', {
       method: 'POST',
@@ -458,79 +534,70 @@ async function saveSettings(msgEl, clearDirty) {
     });
     const data = await res.json();
     if (data.ok) {
-      if (clearDirty === 'product') productDirty = false;
-      if (clearDirty === 'monitor') monitorDirty = false;
-      if (clearDirty === 'location') locationDirty = false;
-      msgEl.style.color = '';
-      msgEl.textContent = 'Saved to .env';
-      if (data.reload?.reloaded) {
-        msgEl.textContent += ' — applied to running bot';
+      productDirty = false;
+      botDirty = false;
+      if (msgEl) {
+        msgEl.className = 'save-msg';
+        msgEl.textContent = data.reload?.reloaded ? 'Saved — applied to running bot' : 'Saved to .env';
       }
-      fillSettings(data.settings || body);
+      fillProductSettings(data.settings);
+      fillBotSettings(data.settings);
       return true;
     }
-    msgEl.style.color = '#f87171';
-    msgEl.textContent = data.error || 'Save failed';
+    if (msgEl) { msgEl.className = 'save-msg error'; msgEl.textContent = data.error || 'Save failed'; }
     return false;
   } finally {
-    settingsSaveInFlight = false;
+    saveInFlight = false;
   }
 }
 
-productForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('productSaveMsg').textContent = '';
-  await saveSettings($('productSaveMsg'), 'product');
-});
-
-monitorForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('monitorSaveMsg').textContent = '';
-  await saveSettings($('monitorSaveMsg'), 'monitor');
-});
-
-locationForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('locationSaveMsg').textContent = '';
-  await saveSettings($('locationSaveMsg'), 'location');
-});
-
-profileForm.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const msg = $('profileSaveMsg');
-  msg.textContent = '';
-  const body = {
-    walmartEmail: $('profileEmailInput').value.trim(),
-    walmartPassword: $('profilePasswordInput').value,
-  };
-  if (!body.walmartEmail) {
-    msg.style.color = '#f87171';
-    msg.textContent = 'Walmart email is required';
-    return;
+async function saveProfile(msgEl) {
+  const email = $('profileEmailInput').value.trim();
+  const password = $('profilePasswordInput').value;
+  if (!email) {
+    if (msgEl) { msgEl.className = 'save-msg error'; msgEl.textContent = 'Walmart email is required'; }
+    return false;
   }
   const res = await fetch('/api/profile', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ walmartEmail: email, walmartPassword: password }),
   });
   const data = await res.json();
   if (data.ok) {
     profileDirty = false;
-    msg.style.color = '';
-    msg.textContent = 'Account saved to .env';
+    if (msgEl) { msgEl.className = 'save-msg'; msgEl.textContent = 'Account saved to .env'; }
     fillProfile(data.profile);
     $('profilePasswordInput').value = '';
-    await refreshStatus();
-  } else {
-    msg.style.color = '#f87171';
-    msg.textContent = data.error || 'Save failed';
+    return true;
   }
+  if (msgEl) { msgEl.className = 'save-msg error'; msgEl.textContent = data.error || 'Save failed'; }
+  return false;
+}
+
+productForm.addEventListener('submit', (e) => { e.preventDefault(); saveSettings($('productSaveMsg')); });
+botForm.addEventListener('submit', (e) => { e.preventDefault(); saveSettings($('botSaveMsg')); });
+profileForm.addEventListener('submit', (e) => { e.preventDefault(); saveProfile($('profileSaveMsg')); });
+
+$('saveAllBtn').addEventListener('click', async () => {
+  const globalMsg = $('globalSaveMsg');
+  globalMsg.className = 'save-msg save-msg-side';
+  globalMsg.textContent = 'Saving…';
+  const okSettings = await saveSettings($('productSaveMsg'));
+  let okProfile = true;
+  if ($('profileEmailInput').value.trim() || profileDirty) {
+    okProfile = await saveProfile($('profileSaveMsg'));
+  }
+  globalMsg.className = okSettings && okProfile ? 'save-msg save-msg-side' : 'save-msg save-msg-side error';
+  globalMsg.textContent = okSettings && okProfile ? 'All saved' : 'Check errors';
+  setTimeout(() => { globalMsg.textContent = ''; }, 4000);
 });
 
+/* ================================================================
+   Bot controls + log actions
+   ================================================================ */
+
 startBtn.addEventListener('click', async () => {
-  $('productSaveMsg').textContent = '';
-  $('monitorSaveMsg').textContent = '';
-  $('locationSaveMsg').textContent = '';
   setBadge('starting');
   const res = await fetch('/api/bot/start', { method: 'POST' });
   const data = await res.json();
@@ -556,7 +623,7 @@ $('clearLogBtn').addEventListener('click', async () => {
   try {
     await fetch('/api/logs/clear', { method: 'POST' });
   } catch {
-    // ignore — client view already cleared
+    // client view already cleared
   }
 });
 
@@ -581,11 +648,9 @@ $('copyLogBtn').addEventListener('click', async () => {
   }
 });
 
-async function loadSettings() {
-  const res = await fetch('/api/settings');
-  const settings = await res.json();
-  fillSettings(settings);
-}
+/* ================================================================
+   Boot
+   ================================================================ */
 
 loadHistory();
 connectLogStream();

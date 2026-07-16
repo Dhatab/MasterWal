@@ -1,8 +1,32 @@
 const WALMART_SELLER_PATTERN = /^walmart(\.com)?$/i;
 
+// Soft-block / waiting-room copy that only appears as VISIBLE page text during a drop.
+// Kept deliberately specific: generic phrases (e.g. "join the queue", "high demand")
+// also live inside Walmart's bundled JS and would false-positive on every page.
+const DROP_LIVE_TEXT_PATTERNS = [
+    /getting this item ready\s+for\s+you/i,
+    /sorry[\s,]*we'?re getting this item ready/i,
+    /we'?re getting (this|your) item ready/i,
+    /you'?re in line/i,
+    /you are in line/i,
+];
+
 function buildProductUrl(itemId) {
     const id = String(itemId).trim();
     return `https://www.walmart.com/ip/${id}`;
+}
+
+// Strip <script>/<style> so bundled JS string literals can't trip the text match.
+function stripCode(html) {
+    return String(html || '')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ');
+}
+
+function detectGettingReadySignal(htmlOrText) {
+    const h = stripCode(htmlOrText);
+    if (!h) return false;
+    return DROP_LIVE_TEXT_PATTERNS.some((re) => re.test(h));
 }
 
 function parsePrice(value) {
@@ -110,12 +134,15 @@ function evaluateOffer(product, maxPrice) {
         return { eligible: false, inStock: true, reason: 'third_party_seller', ...base };
     }
 
+    // Walmart selling + in stock = drop is live. Open + queue regardless of price.
+    // Max price is informational only — missing the queue is worse than an over-cap price
+    // (you can still decline to buy). Never block the open on price.
     if (maxPrice != null && price != null && price > maxPrice) {
-        return { eligible: false, inStock: true, reason: 'price_above_max', ...base };
+        return { eligible: true, inStock: true, reason: 'walmart_in_stock_over_max', ...base };
     }
 
     if (maxPrice != null && price == null) {
-        // Prefer opening on drop over missing a hit when price is missing from __NEXT_DATA__
+        // Price missing from __NEXT_DATA__ during a drop — still open.
         return { eligible: true, inStock: true, reason: 'price_unknown', ...base };
     }
 
@@ -129,4 +156,6 @@ module.exports = {
     extractProductFromNextData,
     isWalmartSeller,
     evaluateOffer,
+    detectGettingReadySignal,
+    DROP_LIVE_TEXT_PATTERNS,
 };

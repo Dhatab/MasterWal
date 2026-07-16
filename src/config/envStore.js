@@ -95,17 +95,16 @@ function getSettingsForDashboard() {
         itemIds: dedupeItemIds(env.ITEM_IDS ? env.ITEM_IDS.split(',').map(t => t.trim()).filter(Boolean) : []),
         itemLabels: parseItemLabels(env.ITEM_LABELS),
         itemMaxPrices: parseItemMaxPrices(env.ITEM_MAX_PRICES),
-        pollInterval: parseInt(env.POLL_INTERVAL, 10) || 5000,
+        itemDisabled: dedupeItemIds(env.ITEM_DISABLED ? env.ITEM_DISABLED.split(',').map(t => t.trim()).filter(Boolean) : []),
+        pollInterval: parseInt(env.POLL_INTERVAL, 10) || 2000,
         chromeDebugUrl: env.CHROME_DEBUG_URL || 'http://127.0.0.1:9223',
         zip: env.ZIP || '10001',
         state: env.STATE || 'NY',
         walmartEmail: env.WALMART_EMAIL || '',
         hasPassword: !!(env.WALMART_PASSWORD && env.WALMART_PASSWORD.length > 0),
-        discordConfigured: !!(env.DISCORD_WEBHOOK && !env.DISCORD_WEBHOOK.includes('...')),
-        discordWebhook: env.DISCORD_WEBHOOK || '',
         autoOpenQueue: env.AUTO_OPEN_QUEUE !== 'false',
         fastPollIntervalMs: parseInt(env.FAST_POLL_INTERVAL, 10) || 500,
-        fastPollDurationMin: Math.round((parseInt(env.FAST_POLL_DURATION_MS, 10) || 300000) / 60000),
+        fastPollDurationMin: Math.round((parseInt(env.FAST_POLL_DURATION_MS, 10) || 600000) / 60000),
         scheduleEnabled: env.SCHEDULE_ENABLED === 'true',
         scheduleStart: env.SCHEDULE_START || '03:00',
         scheduleEnd: env.SCHEDULE_END || '05:00',
@@ -121,50 +120,46 @@ function getProfileForDashboard() {
     };
 }
 
-function saveSettings({
-    itemIds,
-    itemLabels,
-    itemMaxPrices,
-    pollInterval,
-    chromeDebugUrl,
-    zip,
-    state,
-    autoOpenQueue,
-    fastPollIntervalMs,
-    fastPollDurationMin,
-    scheduleEnabled,
-    scheduleStart,
-    scheduleEnd,
-    scheduleTimezone,
-    discordWebhook,
-}) {
-    const env = readEnvFile();
-    const labels = itemLabels && typeof itemLabels === 'object' ? itemLabels : {};
-    const maxPrices = parseItemMaxPrices(env.ITEM_MAX_PRICES);
-    if (itemMaxPrices && typeof itemMaxPrices === 'object') {
-        for (const [itemId, value] of Object.entries(itemMaxPrices)) {
-            const n = parseFloat(value);
-            if (itemId && Number.isFinite(n)) maxPrices[itemId] = n;
-        }
+// Only writes the fields provided in the body. Anything omitted (e.g. Discord
+// webhook, Chrome debug URL — now hidden from the dashboard) is preserved in .env.
+function saveSettings(body = {}) {
+    const updates = {};
+
+    if (body.itemIds !== undefined) {
+        updates.ITEM_IDS = dedupeItemIds(body.itemIds).join(',');
     }
-    const uniqueItemIds = dedupeItemIds(itemIds || []);
-    writeEnvFile({
-        ITEM_IDS: uniqueItemIds.join(','),
-        ITEM_LABELS: JSON.stringify(labels),
-        ITEM_MAX_PRICES: JSON.stringify(maxPrices),
-        POLL_INTERVAL: String(pollInterval || 5000),
-        CHROME_DEBUG_URL: chromeDebugUrl || 'http://127.0.0.1:9223',
-        ZIP: zip || '10001',
-        STATE: state || 'NY',
-        AUTO_OPEN_QUEUE: autoOpenQueue === false ? 'false' : 'true',
-        FAST_POLL_INTERVAL: String(fastPollIntervalMs || 500),
-        FAST_POLL_DURATION_MS: String((fastPollDurationMin || 5) * 60000),
-        SCHEDULE_ENABLED: scheduleEnabled ? 'true' : 'false',
-        SCHEDULE_START: scheduleStart || '03:00',
-        SCHEDULE_END: scheduleEnd || '05:00',
-        SCHEDULE_TIMEZONE: scheduleTimezone || 'America/New_York',
-        DISCORD_WEBHOOK: (discordWebhook || '').trim(),
-    });
+    if (body.itemLabels !== undefined) {
+        const labels = body.itemLabels && typeof body.itemLabels === 'object' ? body.itemLabels : {};
+        updates.ITEM_LABELS = JSON.stringify(labels);
+    }
+    if (body.itemDisabled !== undefined) {
+        updates.ITEM_DISABLED = dedupeItemIds(body.itemDisabled).join(',');
+    }
+    if (body.itemMaxPrices !== undefined) {
+        const env = readEnvFile();
+        const maxPrices = parseItemMaxPrices(env.ITEM_MAX_PRICES);
+        if (body.itemMaxPrices && typeof body.itemMaxPrices === 'object') {
+            for (const [itemId, value] of Object.entries(body.itemMaxPrices)) {
+                const n = parseFloat(value);
+                if (itemId && Number.isFinite(n)) maxPrices[itemId] = n;
+            }
+        }
+        updates.ITEM_MAX_PRICES = JSON.stringify(maxPrices);
+    }
+    if (body.pollInterval !== undefined) updates.POLL_INTERVAL = String(body.pollInterval || 2000);
+    if (body.chromeDebugUrl !== undefined) updates.CHROME_DEBUG_URL = body.chromeDebugUrl || 'http://127.0.0.1:9223';
+    if (body.zip !== undefined) updates.ZIP = body.zip || '10001';
+    if (body.state !== undefined) updates.STATE = body.state || 'NY';
+    if (body.autoOpenQueue !== undefined) updates.AUTO_OPEN_QUEUE = body.autoOpenQueue === false ? 'false' : 'true';
+    if (body.fastPollIntervalMs !== undefined) updates.FAST_POLL_INTERVAL = String(body.fastPollIntervalMs || 500);
+    if (body.fastPollDurationMin !== undefined) updates.FAST_POLL_DURATION_MS = String((body.fastPollDurationMin || 10) * 60000);
+    if (body.scheduleEnabled !== undefined) updates.SCHEDULE_ENABLED = body.scheduleEnabled ? 'true' : 'false';
+    if (body.scheduleStart !== undefined) updates.SCHEDULE_START = body.scheduleStart || '03:00';
+    if (body.scheduleEnd !== undefined) updates.SCHEDULE_END = body.scheduleEnd || '05:00';
+    if (body.scheduleTimezone !== undefined) updates.SCHEDULE_TIMEZONE = body.scheduleTimezone || 'America/New_York';
+    if (body.discordWebhook !== undefined) updates.DISCORD_WEBHOOK = (body.discordWebhook || '').trim();
+
+    writeEnvFile(updates);
 }
 
 function saveProfile({ walmartEmail, walmartPassword }) {

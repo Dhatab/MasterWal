@@ -6,6 +6,12 @@ const WalmartApiService = require('./services/WalmartApiService');
 const WalmartQueueService = require('./services/WalmartQueueService');
 const { buildProductUrl } = require('./services/walmartProduct');
 
+// Drop-live signals (queue / getting-ready / waiting-room) bypass max price + 3P filters.
+// Max price and 3P remain optional gates only for plain Walmart buybox in-stock hits.
+
+// Non-authoritative pass outcomes: don't clobber a known drop state or reset queues.
+const TRANSIENT_REASONS = new Set(['soft_blocked', 'error', 'shutdown']);
+
 class MasterWal {
     constructor(config) {
         this.config = config;
@@ -45,14 +51,7 @@ class MasterWal {
         this.ensureCredentials();
 
         if (!this.watchlist.length) {
-            throw new Error('No item IDs configured. Add at least one Walmart item ID in the dashboard.');
-        }
-
-        for (const itemId of this.watchlist) {
-            const maxPrice = this.config.itemMaxPrices?.[String(itemId)];
-            if (maxPrice == null) {
-                throw new Error(`Max price required for item ${itemId} — set it in Product Settings`);
-            }
+            throw new Error('No item IDs configured. Add at least one Walmart item SKU in the dashboard.');
         }
 
         await this.session.bootstrap();
@@ -133,13 +132,23 @@ class MasterWal {
         const label = this.config.itemLabels?.[String(itemId)];
         const itemLine = result?.name || label || `Item ${itemId}`;
         const pricePart = result?.price ? ` — $${result.price}` : '';
-        const url = buildProductUrl(itemId);
+        const isQueue = result?.reason === 'queue_detected' || result?.reason === 'queue_redirect';
+        const isGettingReady = result?.reason === 'getting_ready';
+        const url = queueResult?.url || result?.queueUrl || buildProductUrl(itemId);
 
         let content;
-        if (queueResult?.queueClicked) {
+        if (isQueue && queueResult?.opened) {
+            content = `MasterWal: **QUEUE DETECTED — WAITING ROOM OPENED** — ${itemLine}${pricePart}\nStay in line in Chrome.\n${url}`;
+        } else if (isGettingReady && queueResult?.opened) {
+            content = `MasterWal: **DROP LIVE (GETTING READY) — PAGE OPENED** — ${itemLine}${pricePart}\nRefreshing until queue appears.\n${url}`;
+        } else if (queueResult?.queueClicked) {
             content = `MasterWal: **QUEUE JOIN CLICKED** — ${itemLine}${pricePart}\nSold by Walmart\n${url}`;
         } else if (queueResult?.opened) {
             content = `MasterWal: **WALMART IN STOCK — PAGE OPENED** — ${itemLine}${pricePart}\nJoin the queue in Chrome if shown.\n${url}`;
+        } else if (isQueue) {
+            content = `MasterWal: **QUEUE DETECTED** — ${itemLine}${pricePart}\n${url}`;
+        } else if (isGettingReady) {
+            content = `MasterWal: **DROP LIVE — GETTING READY** — ${itemLine}${pricePart}\n${url}`;
         } else {
             content = `MasterWal: **WALMART IN STOCK** — ${itemLine}${pricePart}\n${url}`;
         }
@@ -165,15 +174,27 @@ class MasterWal {
         this.queueOpenedItems.add(key);
         this.activateFastPoll();
 
+        // Open Chrome tab immediately — Discord is fire-and-forget after open starts
+        const dropReason = result?.reason || 'walmart_in_stock';
         const isNewAlert = !this.alertedItems.has(key);
         if (isNewAlert) {
             this.alertedItems.add(key);
-            logger.warn(`WALMART HIT — ${this.formatItem(itemId)} — opening queue now`);
+            if (dropReason === 'queue_detected' || dropReason === 'queue_redirect') {
+                logger.warn(`DROP SIGNAL - queue_detected - ${this.formatItem(itemId)} — opening waiting room`);
+            } else if (dropReason === 'getting_ready') {
+                logger.warn(`DROP SIGNAL - getting_ready - ${this.formatItem(itemId)} — opening + refresh until queue`);
+            } else {
+                logger.warn(`DROP SIGNAL - walmart_in_stock - ${this.formatItem(itemId)} — opening now`);
+            }
         }
 
         let queueResult = null;
         if (this.config.autoOpenQueue !== false) {
-            queueResult = await this.queueService.openProductForQueue(itemId);
+            // Prefer known /qp URL; else /ip/{id} with getting-ready reload loop in queue service
+            queueResult = await this.queueService.openProductForQueue(itemId, {
+                queueUrl: result?.queueUrl || null,
+                reason: dropReason,
+            });
             if (!queueResult.opened) {
                 this.queueOpenedItems.delete(key);
                 this.queueService.resetItem(itemId);
@@ -199,16 +220,40 @@ class MasterWal {
 
             for (const r of results) {
                 const key = String(r.itemId);
+                // Transient outcomes (block/error/shutdown) are NOT authoritative —
+                // never let them overwrite a known drop state or reset an open queue.
+                if (TRANSIENT_REASONS.has(r.reason)) {
+                    const existing = this.stockStatus.get(key);
+                    if (existing) {
+                        existing.checkedAt = this.lastPassAt;
+                    } else {
+                        this.stockStatus.set(key, {
+                            eligible: false,
+                            inStock: false,
+                            reason: r.reason,
+                            name: '',
+                            price: null,
+                            sellerName: '',
+                            walmartSeller: false,
+                            maxPrice: r.maxPrice ?? this.config.itemMaxPrices?.[key] ?? null,
+                            queueUrl: null,
+                            checkedAt: this.lastPassAt,
+                        });
+                    }
+                    continue;
+                }
+
                 const wasEligible = this.stockStatus.get(key)?.eligible;
                 this.stockStatus.set(key, {
                     eligible: !!r.eligible,
                     inStock: !!r.inStock,
-                    reason: r.reason || (r.error ? 'error' : 'unknown'),
+                    reason: r.reason || 'unknown',
                     name: r.name || '',
                     price: r.price || null,
                     sellerName: r.sellerName || '',
                     walmartSeller: !!r.walmartSeller,
                     maxPrice: r.maxPrice ?? this.config.itemMaxPrices?.[key] ?? null,
+                    queueUrl: r.queueUrl || null,
                     checkedAt: this.lastPassAt,
                 });
 
@@ -217,6 +262,12 @@ class MasterWal {
                     this.queueOpenedItems.delete(key);
                     this.queueService?.resetItem(key);
                 }
+            }
+
+            // A soft block means Walmart is throttling us — retry fast so the PX wall
+            // clears (each pass re-navigates and warms the session) before the drop.
+            if (results.some(r => r.reason === 'soft_blocked')) {
+                this.activateFastPoll();
             }
 
             const hits = results.filter(r => r.eligible && !this.queueOpenedItems.has(String(r.itemId)));
@@ -230,6 +281,22 @@ class MasterWal {
                     });
                 }
             }
+
+            const drops = results.filter(r => r.eligible).length;
+            const blocked = results.filter(r => r.reason === 'soft_blocked').length;
+            const errors = results.filter(r => r.reason === 'error').length;
+            const changed = results.filter(r => r.logKind === 'change' || r.logKind === 'drop').length;
+            const unchanged = results.length - changed;
+            const intervalMs = this.getCurrentPollInterval();
+            const parts = [
+                `${results.length} checked`,
+                `${unchanged} no change`,
+            ];
+            if (changed) parts.push(`${changed} updated`);
+            if (drops) parts.push(`${drops} DROP`);
+            if (blocked) parts.push(`${blocked} blocked`);
+            if (errors) parts.push(`${errors} error(s)`);
+            logger.info(`Pass #${this.passCount} — ${parts.join(', ')} | next check in ${intervalMs}ms`);
         } catch (error) {
             logger.error('Monitoring pass error', { error: error.message });
         } finally {
@@ -239,17 +306,20 @@ class MasterWal {
 
     async startMonitoring() {
         await this.init();
-        logger.info('MasterWal ready — Walmart seller + max price filter | parallel monitor | queue: Chrome tab');
+        logger.info('MasterWal ready — drop signals (queue/getting-ready/Walmart stock) open ASAP | max price + 3P optional for buybox only');
         logger.info(`Account: ${this.maskEmail(this.config.walmartEmail)}`);
 
-        const watchSummary = this.watchlist.map(t => {
-            const max = this.config.itemMaxPrices?.[String(t)];
-            return `${this.formatItem(t)} max $${max}`;
-        }).join(', ');
-        logger.info(`Watching ${this.watchlist.length} item(s) in parallel: ${watchSummary}`);
-        logger.info(`Poll interval: ${this.config.pollInterval}ms (fast: ${this.config.fastPollIntervalMs}ms on Walmart hits)`);
+        const watchSummary = this.watchlist.map(t => this.formatItem(t)).join(', ');
+        const concurrency = Math.min(
+            Math.max(1, this.config.monitorConcurrency || 4),
+            this.watchlist.length || 1
+        );
+        logger.info(`Watching ${this.watchlist.length} item(s) via ${concurrency} fetch worker(s): ${watchSummary}`);
+        logger.info(`Poll interval: ${this.config.pollInterval}ms (fast: ${this.config.fastPollIntervalMs}ms on drop signals)`);
         if (this.config.autoOpenQueue !== false) {
-            logger.info('Auto open queue: ON — opens product page immediately on Walmart MSRP hits');
+            const refreshMs = this.config.queueReadyRefreshIntervalMs || 1500;
+            const windowMs = this.config.queueReadyRefreshWindowMs || 75000;
+            logger.info(`Auto open queue: ON — open ASAP; soft-block refresh every ${refreshMs}ms up to ${Math.round(windowMs / 1000)}s`);
         }
 
         this.monitoringActive = true;
@@ -273,7 +343,7 @@ class MasterWal {
             this.monitoringTimeout = null;
         }
 
-        const deadline = Date.now() + 30000;
+        const deadline = Date.now() + 8000;
         while (Date.now() < deadline) {
             const busy =
                 this.monitoringPassRunning ||
@@ -292,7 +362,10 @@ class MasterWal {
             const stock = this.stockStatus.get(key) || { eligible: false, inStock: false, reason: 'pending' };
             let phase = 'watching';
             if (this.queueOpenedItems.has(key)) phase = 'queue_opened';
+            else if (stock.reason === 'queue_detected' || stock.reason === 'queue_redirect') phase = 'queue_detected';
+            else if (stock.reason === 'getting_ready') phase = 'getting_ready';
             else if (stock.eligible) phase = 'walmart_hit';
+            else if (stock.reason === 'soft_blocked') phase = 'soft_blocked';
             else if (stock.inStock) phase = 'skip';
 
             return {
@@ -304,6 +377,7 @@ class MasterWal {
                 price: stock.price,
                 sellerName: stock.sellerName || '',
                 maxPrice: stock.maxPrice ?? this.config.itemMaxPrices?.[key] ?? null,
+                queueUrl: stock.queueUrl || null,
                 phase,
                 alerted: this.alertedItems.has(key),
             };

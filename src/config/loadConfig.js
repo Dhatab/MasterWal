@@ -29,9 +29,12 @@ function loadConfig() {
         discordWebhook: process.env.DISCORD_WEBHOOK,
         itemIds: (() => {
             const raw = process.env.ITEM_IDS ? process.env.ITEM_IDS.split(',').map(t => t.trim()).filter(Boolean) : [];
+            const disabled = new Set(
+                (process.env.ITEM_DISABLED || '').split(',').map(t => t.trim()).filter(Boolean)
+            );
             const seen = new Set();
             return raw.filter(t => {
-                if (seen.has(t)) return false;
+                if (seen.has(t) || disabled.has(t)) return false;
                 seen.add(t);
                 return true;
             });
@@ -39,6 +42,7 @@ function loadConfig() {
         pollInterval: parseInt(process.env.POLL_INTERVAL, 10) || 5000,
         fastPollIntervalMs: parseInt(process.env.FAST_POLL_INTERVAL, 10) || 500,
         fastPollDurationMs: parseInt(process.env.FAST_POLL_DURATION_MS, 10) || 300000,
+        monitorConcurrency: Math.max(1, parseInt(process.env.MONITOR_CONCURRENCY, 10) || 4),
         scheduleEnabled: process.env.SCHEDULE_ENABLED === 'true',
         scheduleStart: process.env.SCHEDULE_START || '03:00',
         scheduleEnd: process.env.SCHEDULE_END || '05:00',
@@ -46,6 +50,9 @@ function loadConfig() {
         timeout: parseInt(process.env.TIMEOUT, 10) || 30000,
         stockBatchDelayMs: parseInt(process.env.STOCK_BATCH_DELAY_MS, 10) || 300,
         queuePageSettleMs: parseInt(process.env.QUEUE_PAGE_SETTLE_MS, 10) || 800,
+        // Product-page traffic soft-block ("getting this item ready") → reload until /qp or join UI
+        queueReadyRefreshIntervalMs: parseInt(process.env.QUEUE_READY_REFRESH_INTERVAL_MS, 10) || 1500,
+        queueReadyRefreshWindowMs: parseInt(process.env.QUEUE_READY_REFRESH_WINDOW_MS, 10) || 75000,
         itemMaxPrices: (() => {
             try {
                 const raw = process.env.ITEM_MAX_PRICES;

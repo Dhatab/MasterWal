@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const botManager = require('../bot/BotManager');
 const chromeLauncher = require('../services/ChromeLauncher');
+const { verifyAccount } = require('../services/accountVerify');
 const loadConfig = require('../config/loadConfig');
 const { getSettingsForDashboard, saveSettings, getProfileForDashboard, saveProfile } = require('../config/envStore');
 const { getScheduleStatus } = require('../utils/schedule');
@@ -119,6 +120,17 @@ function createDashboardServer() {
 
     app.get('/api/chrome/check', async (req, res) => {
         res.json(await chromeLauncher.getStatus(loadConfig()));
+    });
+
+    // Open walmart.com in a visible Chrome window and report sign-in status.
+    // If not signed in, the user can sign in there — it saves to the profile.
+    app.post('/api/account/verify', async (req, res) => {
+        try {
+            const result = await verifyAccount(loadConfig());
+            res.json({ ok: true, ...result });
+        } catch (error) {
+            res.status(400).json({ ok: false, error: error.message });
+        }
     });
 
     return app;

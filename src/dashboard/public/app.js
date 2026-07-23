@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DASHBOARD_UI_VERSION = 'v5';
+const DASHBOARD_UI_VERSION = 'v6';
 console.info(`[MasterWal] dashboard UI ${DASHBOARD_UI_VERSION}`);
 
 const logView = $('logView');
@@ -105,6 +105,7 @@ function createSkuRow(sku = '', label = '', enabled = true) {
   toggleInput.addEventListener('change', () => {
     row.classList.toggle('tcin-disabled', !toggleInput.checked);
     productDirty = true;
+    updateToggleAllLabel();
   });
 
   const num = document.createElement('input');
@@ -144,6 +145,17 @@ function fillSkuRows(itemIds, labels = {}, disabled = []) {
     const key = String(t);
     skuRows.appendChild(createSkuRow(key, labels?.[key] || '', !disabledSet.has(key)));
   }
+  updateToggleAllLabel();
+}
+
+// The master toggle flips every SKU on or off. If any are currently on it turns
+// them all off; otherwise it turns them all on. Label reflects the next action.
+function updateToggleAllLabel() {
+  const btn = $('toggleAllSkusBtn');
+  if (!btn) return;
+  const inputs = [...skuRows.querySelectorAll('.tcin-enabled-input')];
+  const anyOn = inputs.some((i) => i.checked);
+  btn.textContent = anyOn ? 'Turn all off' : 'Turn all on';
 }
 
 function collectProducts() {
@@ -169,6 +181,21 @@ $('addSkuBtn').addEventListener('click', () => {
   skuRows.appendChild(row);
   row.querySelector('.tcin-num').focus();
   productDirty = true;
+  updateToggleAllLabel();
+});
+
+$('toggleAllSkusBtn').addEventListener('click', async () => {
+  const inputs = [...skuRows.querySelectorAll('.tcin-enabled-input')];
+  if (!inputs.length) return;
+  const target = !inputs.some((i) => i.checked); // any on → all off, else all on
+  for (const input of inputs) {
+    input.checked = target;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  productDirty = true;
+  updateToggleAllLabel();
+  // Persist immediately so it takes effect (and hot-reloads a running bot).
+  await saveSettings($('productSaveMsg'));
 });
 
 /* ================================================================
@@ -578,6 +605,37 @@ async function saveProfile(msgEl) {
 productForm.addEventListener('submit', (e) => { e.preventDefault(); saveSettings($('productSaveMsg')); });
 botForm.addEventListener('submit', (e) => { e.preventDefault(); saveSettings($('botSaveMsg')); });
 profileForm.addEventListener('submit', (e) => { e.preventDefault(); saveProfile($('profileSaveMsg')); });
+
+$('verifyAccountBtn').addEventListener('click', async () => {
+  const btn = $('verifyAccountBtn');
+  const msg = $('verifyAccountMsg');
+  btn.disabled = true;
+  const prev = btn.textContent;
+  btn.textContent = 'Opening Walmart…';
+  msg.className = 'save-msg';
+  msg.textContent = 'Opening Walmart in Chrome…';
+  try {
+    const res = await fetch('/api/account/verify', { method: 'POST' });
+    const data = await res.json();
+    if (!data.ok) {
+      msg.className = 'save-msg error';
+      msg.textContent = data.error || 'Could not open Walmart';
+    } else if (data.loggedIn) {
+      msg.className = 'save-msg';
+      msg.textContent = `Signed in${data.email ? ` — ${maskEmail(data.email)}` : ''} ✓`;
+    } else {
+      msg.className = 'save-msg error';
+      msg.textContent = 'Not signed in — sign in on the Chrome window that just opened; it saves automatically.';
+    }
+  } catch (err) {
+    msg.className = 'save-msg error';
+    msg.textContent = 'Verify failed — is the dashboard server running?';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+    refreshStatus();
+  }
+});
 
 $('saveAllBtn').addEventListener('click', async () => {
   const globalMsg = $('globalSaveMsg');

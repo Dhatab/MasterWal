@@ -242,10 +242,15 @@ class WalmartQueueService {
             const productUrl = buildProductUrl(itemId);
             const url = goDirectToQueue ? preferred : productUrl;
 
-            page = await this.session.browser.newPage();
+            // Reuse a pre-warmed tab (already on walmart.com) — no page-creation
+            // cost on the critical path.
+            page = await this.session.acquireQueuePage();
 
             logger.warn(`[QUEUE] Opening ${this.formatItem(itemId)} — ${url}`);
 
+            // NOTE: Puppeteer only supports load/domcontentloaded/networkidle0/networkidle2
+            // for waitUntil — 'commit' is Playwright-only and throws here. domcontentloaded
+            // is the fastest reliable option and gets us onto /qp quickly.
             await page.goto(url, {
                 waitUntil: 'domcontentloaded',
                 timeout: this.config.timeout,
@@ -384,7 +389,12 @@ class WalmartQueueService {
             logger.warn(`[QUEUE] Product page open for ${this.formatItem(itemId)} — join queue manually if shown`);
             return { opened: true, url: afterClickUrl, queueClicked: false };
         } catch (error) {
-            logger.error(`[QUEUE] Failed for ${this.formatItem(itemId)}`, { error: error.message });
+            // Close the tab we acquired so repeated failures can't pile up
+            // hundreds of abandoned walmart.com pages.
+            if (page) {
+                await page.close().catch(() => {});
+            }
+            logger.error(`[QUEUE] Failed for ${this.formatItem(itemId)} — ${error.message}`, { error: error.message });
             return { opened: false, error: error.message };
         } finally {
             this._queueInFlight.delete(key);

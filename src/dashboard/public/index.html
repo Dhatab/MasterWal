@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=5" />
+  <link rel="stylesheet" href="/styles.css?v=6" />
 </head>
 <body>
   <div class="app">
@@ -131,6 +131,7 @@
                 </div>
                 <div class="tcin-actions">
                   <button type="button" id="addSkuBtn" class="btn btn-add">+ Add item</button>
+                  <button type="button" id="toggleAllSkusBtn" class="btn btn-small">Turn all off</button>
                   <button type="button" id="exportSkusBtn" class="btn btn-small">Export list</button>
                   <button type="button" id="importSkusBtn" class="btn btn-small">Import list</button>
                   <input type="file" id="importSkusFile" accept=".csv,.txt,.json,text/csv,text/plain,application/json" hidden />
@@ -224,6 +225,11 @@
                   <input id="profilePasswordInput" type="password" autocomplete="new-password" placeholder="Leave blank to keep saved password" />
                   <span id="passwordHint" class="field-hint"></span>
                 </label>
+                <div class="verify-account">
+                  <button type="button" id="verifyAccountBtn" class="btn btn-secondary">Verify account (open Walmart)</button>
+                  <span id="verifyAccountMsg" class="save-msg"></span>
+                  <span class="field-desc">Opens Walmart in the bot's Chrome window and checks if you're signed in. If not, just sign in there — it saves to the bot profile for next run. No need to start the bot first.</span>
+                </div>
               </section>
             </div>
             <p id="profileSaveMsg" class="save-msg"></p>
@@ -233,6 +239,6 @@
       </div>
     </main>
   </div>
-  <script src="/app.js?v=5"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>

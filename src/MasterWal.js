@@ -26,6 +26,7 @@ class MasterWal {
         this.alertedItems = new Set();
         this.queueOpenedItems = new Set();
         this.lastPassAt = null;
+        this.lastPassStartedAt = 0;
         this.passCount = 0;
         this.fastPollUntil = 0;
         this.shuttingDown = false;
@@ -119,7 +120,12 @@ class MasterWal {
         }
         if (!this.monitoringActive) return;
 
-        const ms = this.getCurrentPollInterval();
+        // Fixed-rate cadence: fire the next pass `interval` after the last pass
+        // STARTED, not after it finished — so pass duration doesn't stack on top
+        // of the interval. If a pass ran longer than the interval, fire now.
+        const interval = this.getCurrentPollInterval();
+        const elapsed = this.lastPassStartedAt ? Date.now() - this.lastPassStartedAt : interval;
+        const ms = Math.max(0, interval - elapsed);
         this.monitoringTimeout = setTimeout(async () => {
             await this.runMonitoringPass();
             this.scheduleNextPoll();
@@ -211,6 +217,7 @@ class MasterWal {
     async runMonitoringPass() {
         if (this.monitoringPassRunning) return;
         this.monitoringPassRunning = true;
+        this.lastPassStartedAt = Date.now();
 
         try {
             this.config._isFastPoll = Date.now() < this.fastPollUntil;

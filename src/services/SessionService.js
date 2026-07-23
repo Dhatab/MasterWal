@@ -10,6 +10,7 @@ class SessionService {
         this.page = null;
         this.apiWorkerPage = null;
         this.monitorPages = [];
+        this.spareQueuePage = null;
         this.debugUrl = null;
     }
 
@@ -109,9 +110,52 @@ class SessionService {
             }).catch(() => {});
         }
         await this.getApiWorkerPage();
-        const concurrency = Math.max(1, this.config.monitorConcurrency || 4);
+        // Never open more monitor tabs than we have items to check — with 1 item
+        // we only need 1 worker page, not the full MONITOR_CONCURRENCY.
+        const itemCount = (this.config.itemIds || []).length || 1;
+        const concurrency = Math.min(Math.max(1, this.config.monitorConcurrency || 4), itemCount);
         await this.getOrCreateMonitorPages(concurrency);
-        logger.info(`Session warmed — ${concurrency} monitor page(s) ready for in-browser fetch`);
+        // Keep a spare tab already on walmart.com so a drop is just a navigation
+        // (no browser.newPage() cost on the critical path).
+        await this.prewarmQueuePage();
+        logger.info(`Session warmed — ${concurrency} monitor page(s) + queue tab ready`);
+    }
+
+    /**
+     * Pre-open a spare tab sitting on walmart.com so opening the queue on a drop
+     * only pays for a navigation, not page creation + a cold connection.
+     */
+    async prewarmQueuePage() {
+        await this.ensureBrowserAlive();
+        if (this.spareQueuePage && !this.spareQueuePage.isClosed()) {
+            return this.spareQueuePage;
+        }
+        const page = await this.browser.newPage();
+        await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
+        await page.goto('https://www.walmart.com', {
+            waitUntil: 'domcontentloaded',
+            timeout: this.config.timeout,
+        }).catch(() => {});
+        this.spareQueuePage = page;
+        return page;
+    }
+
+    /**
+     * Hand off the pre-warmed queue tab (or create one if the spare is gone),
+     * and kick off warming a fresh spare in the background for the next drop.
+     */
+    async acquireQueuePage() {
+        await this.ensureBrowserAlive();
+        let page = this.spareQueuePage;
+        if (page && !page.isClosed()) {
+            this.spareQueuePage = null;
+        } else {
+            page = await this.browser.newPage();
+            await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
+        }
+        // Don't await — the next drop's spare warms while we drive this tab.
+        this.prewarmQueuePage().catch(() => {});
+        return page;
     }
 
     async ensurePageOnWalmart(page) {
@@ -199,6 +243,10 @@ class SessionService {
             await page.close().catch(() => {});
         }
         this.monitorPages = [];
+        if (this.spareQueuePage) {
+            await this.spareQueuePage.close().catch(() => {});
+            this.spareQueuePage = null;
+        }
         if (!this.browser) return;
 
         await this.browser.disconnect();

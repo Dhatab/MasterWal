@@ -311,7 +311,10 @@ class WalmartApiService {
     }
 
     async fetchProductViaEvaluate(page, itemId) {
-        return page.evaluate(async (id) => {
+        const fetchTimeoutMs = this.config.monitorFetchTimeoutMs || 8000;
+        return page.evaluate(async (id, timeoutMs) => {
+            // Abort a hung request fast — otherwise this worker page blocks the
+            // whole pass (passes never overlap) and delays detecting every item.
             const res = await fetch(`https://www.walmart.com/ip/${id}`, {
                 credentials: 'include',
                 headers: {
@@ -321,6 +324,7 @@ class WalmartApiService {
                     'sec-fetch-site': 'same-origin',
                 },
                 redirect: 'follow',
+                signal: AbortSignal.timeout(timeoutMs),
             });
             const html = await res.text().catch(() => null);
             return {
@@ -329,7 +333,7 @@ class WalmartApiService {
                 finalUrl: res.url || '',
                 html,
             };
-        }, String(itemId));
+        }, String(itemId), fetchTimeoutMs);
     }
 
     async fetchProductPage(itemId, page = null) {
@@ -360,7 +364,7 @@ class WalmartApiService {
         const url = `https://www.walmart.com/ip/${itemId}`;
         const response = await worker.goto(url, {
             waitUntil: 'domcontentloaded',
-            timeout: this.config.timeout,
+            timeout: this.config.monitorFetchTimeoutMs || this.config.timeout,
         }).catch(err => ({ ok: () => false, status: () => 0, text: async () => err.message, url: () => url }));
 
         const finalUrl = (() => {

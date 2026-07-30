@@ -46,16 +46,51 @@ function loadConfig() {
         ? envConcurrency
         : Math.min(Math.max(1, itemIds.length), MAX_AUTO_CONCURRENCY);
 
+    // Watcher proxies — when set, ALL monitoring traffic moves off the home IP
+    // onto these (one isolated browser context per proxy), keeping the logged-in
+    // "buyer" Chrome silent so its PerimeterX reputation stays clean for queues.
+    // Accepts comma- or newline-separated `http://user:pass@host:port` entries.
+    const monitorProxies = (process.env.MONITOR_PROXIES || '')
+        .split(/[\n,]+/)
+        .map(s => s.trim())
+        .filter(Boolean);
+
     return {
         headless: process.env.HEADLESS !== 'false',
         walmartEmail: process.env.WALMART_EMAIL,
         walmartPassword: process.env.WALMART_PASSWORD,
         discordWebhook: process.env.DISCORD_WEBHOOK,
         itemIds,
-        pollInterval: parseInt(process.env.POLL_INTERVAL, 10) || 5000,
+        pollInterval: parseInt(process.env.POLL_INTERVAL, 10) || 2000,
         fastPollIntervalMs: parseInt(process.env.FAST_POLL_INTERVAL, 10) || 500,
-        fastPollDurationMs: parseInt(process.env.FAST_POLL_DURATION_MS, 10) || 300000,
+        fastPollDurationMs: parseInt(process.env.FAST_POLL_DURATION_MS, 10) || 600000,
+        // Once every watched item is handled (in queue / OOS / 3P), fast poll eases
+        // back to normal within this grace window instead of hammering the full
+        // fastPollDurationMs — this is what prevents the PerimeterX "Press & Hold".
+        fastPollGraceMs: parseInt(process.env.FAST_POLL_GRACE_MS, 10) || 30000,
+        // Random +/- jitter applied to each poll interval so requests aren't
+        // perfectly periodic (a classic bot signal). Fraction of the interval.
+        pollJitterRatio: (() => {
+            const n = parseFloat(process.env.POLL_JITTER_RATIO);
+            return Number.isFinite(n) && n >= 0 && n <= 0.9 ? n : 0.25;
+        })(),
+        // When Walmart/PerimeterX soft-blocks us, back off (multiply the next
+        // interval) to let the wall cool down rather than hammering into it.
+        softBlockBackoffFactor: (() => {
+            const n = parseFloat(process.env.SOFT_BLOCK_BACKOFF_FACTOR);
+            return Number.isFinite(n) && n >= 1 ? n : 2;
+        })(),
+        // After an item is soft-blocked, skip re-fetching it for this long (jittered)
+        // so we stop machine-gunning a blocked URL and let PerimeterX release it.
+        softBlockCooldownMs: parseInt(process.env.SOFT_BLOCK_COOLDOWN_MS, 10) || 15000,
         monitorConcurrency,
+        monitorProxies,
+        // Emergency fallback (e.g. metered residential gateway) — only used while
+        // an ISP proxy is resting after repeated blocks. Leave empty to skip.
+        fallbackProxy: (process.env.MONITOR_PROXY_FALLBACK || '').trim(),
+        // Consecutive mostly-blocked passes before a proxy is rested, and for how long.
+        proxyRestAfterBlocks: parseInt(process.env.PROXY_REST_AFTER_BLOCKS, 10) || 3,
+        proxyRestMs: parseInt(process.env.PROXY_REST_MS, 10) || 600000,
         scheduleEnabled: process.env.SCHEDULE_ENABLED === 'true',
         scheduleStart: process.env.SCHEDULE_START || '03:00',
         scheduleEnd: process.env.SCHEDULE_END || '05:00',
@@ -66,6 +101,13 @@ function loadConfig() {
         monitorFetchTimeoutMs: parseInt(process.env.MONITOR_FETCH_TIMEOUT_MS, 10) || 8000,
         stockBatchDelayMs: parseInt(process.env.STOCK_BATCH_DELAY_MS, 10) || 300,
         queuePageSettleMs: parseInt(process.env.QUEUE_PAGE_SETTLE_MS, 10) || 800,
+        // After landing on /qp, wait this long for the waiting-room app to render
+        // before treating the page as blank (and doing a spaced reload).
+        queueRenderWaitMs: parseInt(process.env.QUEUE_RENDER_WAIT_MS, 10) || 6000,
+        queueRenderMaxReloads: (() => {
+            const n = parseInt(process.env.QUEUE_RENDER_MAX_RELOADS, 10);
+            return Number.isFinite(n) && n >= 0 ? n : 2;
+        })(),
         // Product-page traffic soft-block ("getting this item ready") → reload until /qp or join UI
         queueReadyRefreshIntervalMs: parseInt(process.env.QUEUE_READY_REFRESH_INTERVAL_MS, 10) || 1500,
         queueReadyRefreshWindowMs: parseInt(process.env.QUEUE_READY_REFRESH_WINDOW_MS, 10) || 75000,

@@ -4,7 +4,9 @@ const { delay } = require('./utils/retry');
 const SessionService = require('./services/SessionService');
 const WalmartApiService = require('./services/WalmartApiService');
 const WalmartQueueService = require('./services/WalmartQueueService');
+const WatcherPool = require('./services/WatcherPool');
 const { buildProductUrl } = require('./services/walmartProduct');
+const isQueuePageUrl = WalmartQueueService.isQueuePageUrl;
 
 // Drop-live signals (queue / getting-ready / waiting-room) bypass max price + 3P filters.
 // Max price and 3P remain optional gates only for plain Walmart buybox in-stock hits.
@@ -19,17 +21,24 @@ class MasterWal {
         this.session = new SessionService(config);
         this.apiService = null;
         this.queueService = null;
+        this.watcherPool = null;
         this.monitoringPassRunning = false;
         this.monitoringActive = false;
         this.monitoringTimeout = null;
         this.stockStatus = new Map();
         this.alertedItems = new Set();
+        // Tab opened for this item (may still be on product / getting-ready).
         this.queueOpenedItems = new Set();
+        // Confirmed in waiting room / in line — bot is DONE for this item.
+        this.queueInLineItems = new Set();
         this.lastPassAt = null;
         this.lastPassStartedAt = 0;
         this.passCount = 0;
         this.fastPollUntil = 0;
+        this.lastPassHadBlock = false;
         this.shuttingDown = false;
+        this._watcherRestartPromise = null;
+        this._openHandlers = new Map(); // itemId -> in-flight handleInStock promise
     }
 
     isOperational() {
@@ -62,9 +71,23 @@ class MasterWal {
 
         this.apiService = new WalmartApiService(this.session, this.config);
         this.queueService = new WalmartQueueService(this.session, this.config);
+
+        // Watcher/buyer split: when proxies are configured, ALL monitoring runs
+        // in a separate logged-out Chrome behind the proxies — this (logged-in)
+        // Chrome only ever opens queues, so its PX reputation stays clean.
+        if ((this.config.monitorProxies || []).length) {
+            this.watcherPool = new WatcherPool(this.config);
+            await this.watcherPool.init().catch(err => {
+                logger.error(`Watcher pool failed to start — ${err.message}; monitoring from your Chrome instead`);
+            });
+            this.apiService.watcherPool = this.watcherPool;
+        }
     }
 
     applyConfig(newConfig) {
+        const prevProxies = JSON.stringify(this.config.monitorProxies || []);
+        const prevFallback = this.config.fallbackProxy || '';
+
         this.config = { ...this.config, ...newConfig };
         this.watchlist = [...(newConfig.itemIds || [])];
 
@@ -77,18 +100,72 @@ class MasterWal {
         for (const itemId of [...this.queueOpenedItems]) {
             if (!this.watchlist.includes(itemId)) {
                 this.queueOpenedItems.delete(itemId);
+                this.queueInLineItems.delete(itemId);
                 this.queueService?.resetItem(itemId);
             }
         }
+        for (const itemId of [...this.queueInLineItems]) {
+            if (!this.watchlist.includes(itemId)) this.queueInLineItems.delete(itemId);
+        }
 
+        // Keep session + services on the same config object (proxies, timeouts, etc.).
+        if (this.session) this.session.config = this.config;
         if (this.apiService) this.apiService.config = this.config;
         if (this.queueService) this.queueService.config = this.config;
+        if (this.watcherPool) this.watcherPool.config = this.config;
+
+        const nextProxies = JSON.stringify(this.config.monitorProxies || []);
+        const nextFallback = this.config.fallbackProxy || '';
+        const proxiesChanged = prevProxies !== nextProxies || prevFallback !== nextFallback;
+
+        if (this.monitoringActive && proxiesChanged) {
+            logger.warn('Proxy settings changed — restarting watcher pool (buyer Chrome stays signed in)');
+            this._watcherRestartRequested = true;
+            if (!this._watcherRestartPromise) {
+                this._watcherRestartPromise = (async () => {
+                    while (this._watcherRestartRequested) {
+                        this._watcherRestartRequested = false;
+                        await this.restartWatcherPool();
+                    }
+                })()
+                    .catch((err) => {
+                        logger.error(`Watcher pool restart failed — ${err.message}`);
+                    })
+                    .finally(() => {
+                        this._watcherRestartPromise = null;
+                    });
+            }
+        }
 
         if (this.monitoringActive) {
             this.scheduleNextPoll();
         }
 
-        logger.info(`Settings reloaded — watching ${this.watchlist.length} item(s), no restart needed`);
+        logger.info(`Settings reloaded — watching ${this.watchlist.length} item(s)`);
+    }
+
+    async restartWatcherPool() {
+        if (this.watcherPool) {
+            await this.watcherPool.shutdown().catch(() => {});
+            this.watcherPool = null;
+            if (this.apiService) this.apiService.watcherPool = null;
+        }
+
+        if ((this.config.monitorProxies || []).length) {
+            this.watcherPool = new WatcherPool(this.config);
+            const ok = await this.watcherPool.init().catch((err) => {
+                logger.error(`Watcher pool failed to start — ${err.message}; monitoring from your Chrome instead`);
+                return false;
+            });
+            if (this.apiService) {
+                this.apiService.watcherPool = ok ? this.watcherPool : null;
+            }
+            if (ok) {
+                logger.info(`Watcher pool restarted — ${this.watcherPool.watchers.length} prox${this.watcherPool.watchers.length === 1 ? 'y' : 'ies'} carrying monitoring`);
+            }
+        } else {
+            logger.info('Watcher proxies cleared — monitoring from your Chrome until you add proxies again');
+        }
     }
 
     getCurrentPollInterval() {
@@ -96,6 +173,21 @@ class MasterWal {
             return this.config.fastPollIntervalMs || 500;
         }
         return this.config.pollInterval || 5000;
+    }
+
+    // The actual delay before the next pass: base interval, backed off if we're
+    // being soft-blocked, plus random jitter so we don't look metronomic.
+    computeNextDelayMs() {
+        let interval = this.getCurrentPollInterval();
+        if (this.lastPassHadBlock) {
+            interval = Math.round(interval * (this.config.softBlockBackoffFactor || 2));
+        }
+        const ratio = this.config.pollJitterRatio ?? 0.25;
+        if (ratio > 0) {
+            const spread = interval * ratio;
+            interval = Math.round(interval - spread + Math.random() * spread * 2);
+        }
+        return Math.max(200, interval);
     }
 
     activateFastPoll() {
@@ -123,7 +215,7 @@ class MasterWal {
         // Fixed-rate cadence: fire the next pass `interval` after the last pass
         // STARTED, not after it finished — so pass duration doesn't stack on top
         // of the interval. If a pass ran longer than the interval, fire now.
-        const interval = this.getCurrentPollInterval();
+        const interval = this.computeNextDelayMs();
         const elapsed = this.lastPassStartedAt ? Date.now() - this.lastPassStartedAt : interval;
         const ms = Math.max(0, interval - elapsed);
         this.monitoringTimeout = setTimeout(async () => {
@@ -172,45 +264,85 @@ class MasterWal {
         });
     }
 
+    markInLine(itemId) {
+        const key = String(itemId);
+        this.queueInLineItems.add(key);
+        this.queueOpenedItems.add(key);
+    }
+
     async handleInStock(itemId, result) {
         const key = String(itemId);
         if (!this.isOperational()) return;
-        if (this.queueOpenedItems.has(key)) return;
 
-        this.queueOpenedItems.add(key);
-        this.activateFastPoll();
+        // Already confirmed in line for this SKU — bot job is done. Leave the tab alone.
+        if (this.queueInLineItems.has(key)) return;
 
-        // Open Chrome tab immediately — Discord is fire-and-forget after open starts
-        const dropReason = result?.reason || 'walmart_in_stock';
-        const isNewAlert = !this.alertedItems.has(key);
-        if (isNewAlert) {
-            this.alertedItems.add(key);
-            if (dropReason === 'queue_detected' || dropReason === 'queue_redirect') {
-                logger.warn(`DROP SIGNAL - queue_detected - ${this.formatItem(itemId)} — opening waiting room`);
-            } else if (dropReason === 'getting_ready') {
-                logger.warn(`DROP SIGNAL - getting_ready - ${this.formatItem(itemId)} — opening + refresh until queue`);
-            } else {
-                logger.warn(`DROP SIGNAL - walmart_in_stock - ${this.formatItem(itemId)} — opening now`);
+        // Deduplicate concurrent handlers across fast-poll passes.
+        if (this._openHandlers.has(key)) return;
+
+        const queueUrl = result?.queueUrl || null;
+        const hasQp = isQueuePageUrl(queueUrl);
+
+        // Tab already open but not in line yet — only continue if we can upgrade to /qp
+        if (this.queueOpenedItems.has(key) && !hasQp) return;
+
+        const run = (async () => {
+            this.activateFastPoll();
+
+            // Reserve immediately so the next pass won't fire a second open.
+            this.queueOpenedItems.add(key);
+
+            const dropReason = result?.reason || 'walmart_in_stock';
+            const isNewAlert = !this.alertedItems.has(key);
+            if (isNewAlert) {
+                this.alertedItems.add(key);
+                if (dropReason === 'queue_detected' || dropReason === 'queue_redirect') {
+                    logger.warn(`DROP SIGNAL - queue_detected - ${this.formatItem(itemId)} — opening waiting room`);
+                } else if (dropReason === 'getting_ready') {
+                    logger.warn(`DROP SIGNAL - getting_ready - ${this.formatItem(itemId)} — opening + refresh until queue`);
+                } else {
+                    logger.warn(`DROP SIGNAL - walmart_in_stock - ${this.formatItem(itemId)} — opening now`);
+                }
+            } else if (hasQp) {
+                logger.warn(`DROP SIGNAL - /qp upgrade for ${this.formatItem(itemId)} — navigating existing tab to waiting room`);
             }
-        }
 
-        let queueResult = null;
-        if (this.config.autoOpenQueue !== false) {
-            // Prefer known /qp URL; else /ip/{id} with getting-ready reload loop in queue service
-            queueResult = await this.queueService.openProductForQueue(itemId, {
-                queueUrl: result?.queueUrl || null,
-                reason: dropReason,
-            });
-            if (!queueResult.opened) {
-                this.queueOpenedItems.delete(key);
-                this.queueService.resetItem(itemId);
+            let queueResult = null;
+            if (this.config.autoOpenQueue !== false) {
+                // Prefer known /qp URL; else /ip/{id} with getting-ready reload loop.
+                // Same signed-in Chrome session for every item — one new tab per drop.
+                queueResult = await this.queueService.openProductForQueue(itemId, {
+                    queueUrl,
+                    reason: dropReason,
+                });
+
+                // Only lock as done when render/text confirms in-line — NOT merely
+                // because a /qp URL exists (blank waiting rooms must stay upgradeable).
+                if (queueResult?.inLine || queueResult?.waitingRoom || queueResult?.alreadyInQueue) {
+                    this.markInLine(itemId);
+                    logger.warn(`[QUEUE] In line for ${this.formatItem(itemId)} — done for this item`);
+                } else if (queueResult?.opened || queueResult?.inFlight || queueResult?.reason === 'already_opening') {
+                    // Tab open / still opening — keep reserved for a later /qp upgrade
+                    this.queueOpenedItems.add(key);
+                } else {
+                    // Hard failure with no usable tab — allow retry on next pass
+                    this.queueOpenedItems.delete(key);
+                    this.queueService.resetItem(itemId);
+                }
             }
-        }
 
-        if (isNewAlert && this.config.discordWebhook && !this.config.discordWebhook.includes('...')) {
-            this.notifyDiscord(itemId, result, queueResult).catch(err => {
-                logger.warn('Discord notification failed', { error: err.message });
-            });
+            if (isNewAlert && this.config.discordWebhook && !this.config.discordWebhook.includes('...')) {
+                this.notifyDiscord(itemId, result, queueResult).catch(err => {
+                    logger.warn('Discord notification failed', { error: err.message });
+                });
+            }
+        })();
+
+        this._openHandlers.set(key, run);
+        try {
+            await run;
+        } finally {
+            this._openHandlers.delete(key);
         }
     }
 
@@ -265,19 +397,35 @@ class MasterWal {
                 });
 
                 if (!r.eligible && wasEligible) {
-                    this.alertedItems.delete(key);
-                    this.queueOpenedItems.delete(key);
-                    this.queueService?.resetItem(key);
+                    // Never reset during an active drop window:
+                    // - already in line → keep the spot
+                    // - tab open / opening → one OOS flicker must not spawn a second tab
+                    // Soft-block/error are TRANSIENT and never reach here.
+                    if (
+                        !this.queueInLineItems.has(key)
+                        && !this.queueOpenedItems.has(key)
+                        && !this._openHandlers.has(key)
+                    ) {
+                        this.alertedItems.delete(key);
+                    }
                 }
             }
 
-            // A soft block means Walmart is throttling us — retry fast so the PX wall
-            // clears (each pass re-navigates and warms the session) before the drop.
-            if (results.some(r => r.reason === 'soft_blocked')) {
-                this.activateFastPoll();
-            }
+            // A soft block means PerimeterX is throttling us. Do NOT speed up into
+            // it — hammering escalates to the "Press & Hold" human challenge.
+            // Ignore cooldown stubs (no real request) so one cooling item doesn't
+            // double the whole pass delay.
+            this.lastPassHadBlock = results.some(r => r.reason === 'soft_blocked' && !r.cooled);
 
-            const hits = results.filter(r => r.eligible && !this.queueOpenedItems.has(String(r.itemId)));
+            // Open a tab for every eligible drop we aren't already in line for.
+            // If a tab is open on the product page, only re-enter when we have a /qp URL.
+            const hits = results.filter((r) => {
+                if (!r.eligible) return false;
+                const key = String(r.itemId);
+                if (this.queueInLineItems.has(key)) return false;
+                if (this.queueOpenedItems.has(key) && !isQueuePageUrl(r.queueUrl)) return false;
+                return true;
+            });
 
             if (hits.length) {
                 this.activateFastPoll();
@@ -286,6 +434,22 @@ class MasterWal {
                     this.handleInStock(result.itemId, result).catch(err => {
                         logger.error('In-stock handler error', { itemId: result.itemId, error: err.message });
                     });
+                }
+            }
+
+            // Ease off fast poll once nothing is actionable. Pending = getting-ready
+            // or eligible but not yet in line. Items already in queue don't count.
+            const pendingDrop = results.some((r) => {
+                const key = String(r.itemId);
+                if (this.queueInLineItems.has(key)) return false;
+                return r.reason === 'getting_ready'
+                    || (r.eligible && !this.queueOpenedItems.has(key));
+            });
+            if (!pendingDrop && Date.now() < this.fastPollUntil) {
+                const graceUntil = Date.now() + (this.config.fastPollGraceMs || 30000);
+                if (graceUntil < this.fastPollUntil) {
+                    this.fastPollUntil = graceUntil;
+                    logger.info('All drops handled — easing off fast poll');
                 }
             }
 
@@ -317,11 +481,16 @@ class MasterWal {
         logger.info(`Account: ${this.maskEmail(this.config.walmartEmail)}`);
 
         const watchSummary = this.watchlist.map(t => this.formatItem(t)).join(', ');
-        const concurrency = Math.min(
-            Math.max(1, this.config.monitorConcurrency || 4),
-            this.watchlist.length || 1
-        );
-        logger.info(`Watching ${this.watchlist.length} item(s) via ${concurrency} fetch worker(s): ${watchSummary}`);
+        if (this.watcherPool?.isActive()) {
+            const n = this.watcherPool.watchers.length;
+            logger.info(`Watching ${this.watchlist.length} item(s) via ${n} prox${n === 1 ? 'y' : 'ies'} (~${Math.ceil(this.watchlist.length / n)} item(s) each): ${watchSummary}`);
+        } else {
+            const concurrency = Math.min(
+                Math.max(1, this.config.monitorConcurrency || 4),
+                this.watchlist.length || 1
+            );
+            logger.info(`Watching ${this.watchlist.length} item(s) via ${concurrency} fetch worker(s): ${watchSummary}`);
+        }
         logger.info(`Poll interval: ${this.config.pollInterval}ms (fast: ${this.config.fastPollIntervalMs}ms on drop signals)`);
         if (this.config.autoOpenQueue !== false) {
             const refreshMs = this.config.queueReadyRefreshIntervalMs || 1500;
@@ -359,6 +528,10 @@ class MasterWal {
             await delay(100);
         }
 
+        if (this.watcherPool) {
+            await this.watcherPool.shutdown().catch(() => {});
+            this.watcherPool = null;
+        }
         await this.session.shutdown();
         logger.info('Bot stopped');
     }
@@ -368,7 +541,8 @@ class MasterWal {
             const key = String(itemId);
             const stock = this.stockStatus.get(key) || { eligible: false, inStock: false, reason: 'pending' };
             let phase = 'watching';
-            if (this.queueOpenedItems.has(key)) phase = 'queue_opened';
+            if (this.queueInLineItems.has(key)) phase = 'queue_opened';
+            else if (this.queueOpenedItems.has(key)) phase = 'queue_detected';
             else if (stock.reason === 'queue_detected' || stock.reason === 'queue_redirect') phase = 'queue_detected';
             else if (stock.reason === 'getting_ready') phase = 'getting_ready';
             else if (stock.eligible) phase = 'walmart_hit';
@@ -404,6 +578,7 @@ class MasterWal {
             fastPollActive: Date.now() < this.fastPollUntil,
             currentPollIntervalMs: this.getCurrentPollInterval(),
             fastPollUntil: this.fastPollUntil ? new Date(this.fastPollUntil).toISOString() : null,
+            watcherProxies: this.watcherPool?.isActive() ? this.watcherPool.getStatus() : null,
         };
     }
 }

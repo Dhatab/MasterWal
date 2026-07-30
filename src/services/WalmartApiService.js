@@ -1,9 +1,11 @@
 const logger = require('../utils/logger');
+const { delay } = require('../utils/retry');
 const {
     evaluateOffer,
     extractProductFromNextData,
     parsePrice,
     detectGettingReadySignal,
+    detectAlreadyInLineSignal,
 } = require('./walmartProduct');
 
 // Drop-live signals (queue / getting-ready / waiting-room) bypass max price + 3P filters.
@@ -177,7 +179,9 @@ function inspectDropSignals(itemId, finalUrl, html, maxPrice, product = null) {
     if (isQueueResponse(finalUrl, html)) {
         return { __queueHit: true, hit: buildQueueHit(itemId, finalUrl, html || '', maxPrice) };
     }
-    if (detectGettingReadySignal(html)) {
+    // Getting-ready OR already-in-line both mean the drop is live for monitoring.
+    // Queue open path treats them differently (refresh vs leave alone).
+    if (detectGettingReadySignal(html) || detectAlreadyInLineSignal(html)) {
         return {
             __queueHit: true,
             hit: buildGettingReadyHit(itemId, finalUrl, html || '', maxPrice, product),
@@ -197,6 +201,13 @@ class WalmartApiService {
         this.lastNoChangeLogAt = new Map();
         // Track last non-eligible reason so OOS/3P → drop-signal transitions are clear
         this.lastKnownState = new Map();
+        // When an item gets soft-blocked by PerimeterX, stop re-fetching it for a
+        // short cooldown — machine-gunning a blocked URL is what escalates the
+        // block to the "Press & Hold" challenge. Key -> timestamp we can retry.
+        this.softBlockUntil = new Map();
+        // Consecutive blocks per item — used to escalate the cooldown (15s, 30s,
+        // 60s, 120s cap) so a lingering block gets left alone to actually expire.
+        this.softBlockStreak = new Map();
     }
 
     formatItem(itemId) {
@@ -289,7 +300,7 @@ class WalmartApiService {
 
         // Soft-block / errors always log — even during fast poll
         if (result.reason === 'soft_blocked') {
-            logger.warn(`SOFT-BLOCKED (PerimeterX) - ${name} — clearing + retrying fast`);
+            logger.warn(`SOFT-BLOCKED (PerimeterX) - ${name} — backing off, will retry after cooldown`);
             return 'change';
         }
 
@@ -345,7 +356,14 @@ class WalmartApiService {
             if (fetched && (fetched.html || fetched.finalUrl)) {
                 const drop = inspectDropSignals(itemId, fetched.finalUrl, fetched.html || '', maxPrice);
                 if (drop) return drop;
-                if (fetched.ok && fetched.html) {
+
+                // Soft-block on the in-page fetch MUST NOT fall through to a real
+                // page.goto — that hammers PerimeterX and escalates to Press & Hold.
+                if (isSoftBlock(fetched.finalUrl, fetched.html || '')) {
+                    return { __softBlock: true, finalUrl: fetched.finalUrl };
+                }
+
+                if (fetched.html) {
                     const product = extractProductFromNextData(fetched.html);
                     // Parse may fail during soft-block; still treat getting-ready as a hit
                     if (!product && detectGettingReadySignal(fetched.html)) {
@@ -355,10 +373,17 @@ class WalmartApiService {
                         };
                     }
                     if (product) return product;
+                    // Body present but unparseable and not a known drop/soft-block —
+                    // do NOT goto (PX hammering). Treat as transient soft-block.
+                    return { __softBlock: true, finalUrl: fetched.finalUrl };
                 }
+
+                // Fetch returned a finalUrl but empty body (common PX wall) — do NOT goto.
+                return { __softBlock: true, finalUrl: fetched.finalUrl };
             }
         } catch {
-            // Fall through to goto fallback
+            // Fall through to goto fallback only when the in-page fetch itself threw
+            // (worker dead / evaluate failed) — not for soft-blocks.
         }
 
         const url = `https://www.walmart.com/ip/${itemId}`;
@@ -493,9 +518,111 @@ class WalmartApiService {
         }
     }
 
+    // One stock check with the shared cooldown/backoff bookkeeping. Returns the
+    // result and records escalating per-item cooldowns on soft blocks.
+    async checkOneWithCooldown(itemId, page) {
+        const key = String(itemId);
+        if (this.config._shuttingDown) {
+            return {
+                itemId: key,
+                eligible: false,
+                inStock: false,
+                reason: 'shutdown',
+                maxPrice: this.getMaxPrice(itemId),
+            };
+        }
+        // If PerimeterX just blocked this item, don't re-fetch it yet — that
+        // only deepens the block. Report it as still soft-blocked (no request).
+        const cooldownUntil = this.softBlockUntil.get(key) || 0;
+        if (Date.now() < cooldownUntil) {
+            return {
+                itemId: key,
+                eligible: false,
+                inStock: false,
+                reason: 'soft_blocked',
+                softBlock: true,
+                cooled: true,
+                maxPrice: this.getMaxPrice(itemId),
+            };
+        }
+        const result = await this.checkStockOne(itemId, page);
+        if (result?.reason === 'soft_blocked') {
+            // Back off this item with a jittered cooldown that DOUBLES on
+            // each consecutive block (capped) — a lingering PX block clears
+            // fastest when we leave it completely alone.
+            const streak = (this.softBlockStreak.get(key) || 0) + 1;
+            this.softBlockStreak.set(key, streak);
+            const base = this.config.softBlockCooldownMs || 15000;
+            const mult = Math.min(2 ** (streak - 1), 8); // 15s → 30s → 60s → 120s cap
+            this.softBlockUntil.set(key, Date.now() + Math.round(base * mult * (0.75 + Math.random() * 0.5)));
+        } else {
+            this.softBlockUntil.delete(key);
+            this.softBlockStreak.delete(key);
+        }
+        return result;
+    }
+
+    // Watcher-pool path: each proxy checks ITS OWN items sequentially (spaced),
+    // all proxies in parallel. The buyer Chrome sends nothing.
+    async checkStockBatchViaWatchers(itemIds) {
+        const groups = await this.watcherPool.assignItems(itemIds);
+        if (!groups || !groups.size) return null;
+
+        const spacing = Math.max(0, this.config.stockBatchDelayMs || 0);
+        const indexOf = new Map(itemIds.map((id, i) => [String(id), i]));
+        const results = new Array(itemIds.length);
+
+        await Promise.all([...groups.entries()].map(async ([watcher, group], gIdx) => {
+            if (spacing) {
+                await delay(Math.round((gIdx / groups.size) * spacing + Math.random() * spacing));
+            }
+            let blocked = 0;
+            let checked = 0;
+            for (const itemId of group) {
+                if (this.config._shuttingDown) break;
+                const result = await this.checkOneWithCooldown(itemId, watcher.page);
+                results[indexOf.get(String(itemId))] = result;
+                if (!result.cooled) {
+                    checked += 1;
+                    if (result.reason === 'soft_blocked') blocked += 1;
+                }
+                if (spacing) {
+                    await delay(Math.round(spacing * (0.4 + Math.random() * 0.6)));
+                }
+            }
+            this.watcherPool.reportPass(watcher, checked, blocked);
+        }));
+
+        // Items nobody could cover (all proxies resting, no fallback) — mark transient.
+        for (let i = 0; i < itemIds.length; i++) {
+            if (!results[i]) {
+                results[i] = {
+                    itemId: String(itemIds[i]),
+                    eligible: false,
+                    inStock: false,
+                    reason: 'soft_blocked',
+                    softBlock: true,
+                    cooled: true,
+                    maxPrice: this.getMaxPrice(itemIds[i]),
+                };
+            }
+        }
+        return results;
+    }
+
     async checkStockBatch(itemIds) {
         if (this.config._shuttingDown) return [];
         if (!itemIds?.length) return [];
+
+        // Proxy watchers carry all monitoring when configured — keeps the
+        // logged-in Chrome clean for queue joining.
+        if (this.watcherPool?.isActive()) {
+            const viaWatchers = await this.checkStockBatchViaWatchers(itemIds).catch(err => {
+                logger.error(`Watcher pool pass failed — ${err.message}; falling back to local monitoring`);
+                return null;
+            });
+            if (viaWatchers) return viaWatchers;
+        }
 
         await this.session.ensureBrowserAlive();
 
@@ -507,25 +634,29 @@ class WalmartApiService {
         const results = new Array(itemIds.length);
         let nextIndex = 0;
 
-        const runWorker = async (page) => {
+        // Spread requests so all workers don't fire in one synchronized burst and
+        // each worker doesn't machine-gun back-to-back — both are PerimeterX
+        // velocity signals. Stagger each worker's start and add a jittered gap
+        // between its requests. spacing=0 disables (behaves like before).
+        const spacing = Math.max(0, this.config.stockBatchDelayMs || 0);
+
+        const runWorker = async (page, workerIndex) => {
+            if (spacing) {
+                // stagger start across the batch window
+                await delay(Math.round((workerIndex / Math.max(1, pages.length)) * spacing + Math.random() * spacing));
+            }
             while (true) {
                 const i = nextIndex++;
                 if (i >= itemIds.length) return;
-                if (this.config._shuttingDown) {
-                    results[i] = {
-                        itemId: String(itemIds[i]),
-                        eligible: false,
-                        inStock: false,
-                        reason: 'shutdown',
-                        maxPrice: this.getMaxPrice(itemIds[i]),
-                    };
-                    continue;
+                results[i] = await this.checkOneWithCooldown(itemIds[i], page);
+                // jittered gap before this worker grabs its next item
+                if (spacing && nextIndex < itemIds.length) {
+                    await delay(Math.round(spacing * (0.4 + Math.random() * 0.6)));
                 }
-                results[i] = await this.checkStockOne(itemIds[i], page);
             }
         };
 
-        await Promise.all(pages.map(page => runWorker(page)));
+        await Promise.all(pages.map((page, idx) => runWorker(page, idx)));
         return results;
     }
 }

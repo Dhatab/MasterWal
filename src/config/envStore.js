@@ -109,6 +109,8 @@ function getSettingsForDashboard() {
         scheduleStart: env.SCHEDULE_START || '03:00',
         scheduleEnd: env.SCHEDULE_END || '05:00',
         scheduleTimezone: env.SCHEDULE_TIMEZONE || 'America/New_York',
+        monitorProxies: (env.MONITOR_PROXIES || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean),
+        fallbackProxy: env.MONITOR_PROXY_FALLBACK || '',
     };
 }
 
@@ -158,6 +160,13 @@ function saveSettings(body = {}) {
     if (body.scheduleEnd !== undefined) updates.SCHEDULE_END = body.scheduleEnd || '05:00';
     if (body.scheduleTimezone !== undefined) updates.SCHEDULE_TIMEZONE = body.scheduleTimezone || 'America/New_York';
     if (body.discordWebhook !== undefined) updates.DISCORD_WEBHOOK = (body.discordWebhook || '').trim();
+    if (body.monitorProxies !== undefined) {
+        const list = Array.isArray(body.monitorProxies)
+            ? body.monitorProxies
+            : String(body.monitorProxies || '').split(/[\n,]+/);
+        updates.MONITOR_PROXIES = list.map(s => String(s).trim()).filter(Boolean).join(',');
+    }
+    if (body.fallbackProxy !== undefined) updates.MONITOR_PROXY_FALLBACK = String(body.fallbackProxy || '').trim();
 
     writeEnvFile(updates);
 }

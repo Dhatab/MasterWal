@@ -3,12 +3,25 @@ const WALMART_SELLER_PATTERN = /^walmart(\.com)?$/i;
 // Soft-block / waiting-room copy that only appears as VISIBLE page text during a drop.
 // Kept deliberately specific: generic phrases (e.g. "join the queue", "high demand")
 // also live inside Walmart's bundled JS and would false-positive on every page.
-const DROP_LIVE_TEXT_PATTERNS = [
+//
+// IMPORTANT: "getting ready" and "you're in line" are DIFFERENT states.
+// Getting-ready → refresh product page until join UI /qp appears.
+// Already in line → STOP. Refreshing kicks the user out of line.
+const GETTING_READY_PATTERNS = [
     /getting this item ready\s+for\s+you/i,
     /sorry[\s,]*we'?re getting this item ready/i,
     /we'?re getting (this|your) item ready/i,
+];
+
+const ALREADY_IN_LINE_PATTERNS = [
     /you'?re in line/i,
     /you are in line/i,
+];
+
+// Combined for monitoring drop detection (either means the drop is live).
+const DROP_LIVE_TEXT_PATTERNS = [
+    ...GETTING_READY_PATTERNS,
+    ...ALREADY_IN_LINE_PATTERNS,
 ];
 
 function buildProductUrl(itemId) {
@@ -26,7 +39,13 @@ function stripCode(html) {
 function detectGettingReadySignal(htmlOrText) {
     const h = stripCode(htmlOrText);
     if (!h) return false;
-    return DROP_LIVE_TEXT_PATTERNS.some((re) => re.test(h));
+    return GETTING_READY_PATTERNS.some((re) => re.test(h));
+}
+
+function detectAlreadyInLineSignal(htmlOrText) {
+    const h = stripCode(htmlOrText);
+    if (!h) return false;
+    return ALREADY_IN_LINE_PATTERNS.some((re) => re.test(h));
 }
 
 function parsePrice(value) {
@@ -157,5 +176,8 @@ module.exports = {
     isWalmartSeller,
     evaluateOffer,
     detectGettingReadySignal,
+    detectAlreadyInLineSignal,
     DROP_LIVE_TEXT_PATTERNS,
+    GETTING_READY_PATTERNS,
+    ALREADY_IN_LINE_PATTERNS,
 };

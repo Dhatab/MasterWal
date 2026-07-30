@@ -9,5 +9,6 @@ if errorlevel 1 (
     exit /b 1
 )
 
-start "" cmd /c "timeout /t 2 /nobreak >nul && start http://localhost:3848"
+REM The dashboard opens your browser itself once it's listening (no throwaway
+REM cmd popup anymore). Set OPEN_DASHBOARD=false in .env to disable that.
 node src/dashboard.js

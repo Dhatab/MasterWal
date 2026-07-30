@@ -136,10 +136,28 @@ function createDashboardServer() {
     return app;
 }
 
+function openDashboardInBrowser() {
+    if (process.env.OPEN_DASHBOARD === 'false') return;
+    const url = `http://localhost:${PORT}`;
+    try {
+        const { exec } = require('child_process');
+        // windowsHide keeps this from flashing a throwaway console window — that's
+        // the cmd popup we used to get from the .bat's browser-open helper.
+        if (process.platform === 'win32') {
+            exec(`start "" "${url}"`, { windowsHide: true }, () => {});
+        } else if (process.platform === 'darwin') {
+            exec(`open "${url}"`, () => {});
+        } else {
+            exec(`xdg-open "${url}"`, () => {});
+        }
+    } catch { /* opening the browser is best-effort */ }
+}
+
 function startDashboard() {
     const app = createDashboardServer();
     app.listen(PORT, () => {
         console.log(`MasterWal dashboard: http://localhost:${PORT}`);
+        openDashboardInBrowser();
     });
 
     setInterval(() => {

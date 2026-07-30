@@ -109,7 +109,16 @@ class SessionService {
                 timeout: this.config.timeout,
             }).catch(() => {});
         }
-        await this.getApiWorkerPage();
+        // NOTE: the API-worker tab is created lazily (getApiWorkerPage) only if a
+        // fetch is ever made without a monitor page — the batch monitor always
+        // passes one, so we don't open that extra tab up front anymore.
+        if ((this.config.monitorProxies || []).length) {
+            // Proxy watchers carry all monitoring — this Chrome stays silent
+            // (clean PerimeterX reputation) and only opens queues on drops.
+            await this.prewarmQueuePage();
+            logger.info('Session warmed — monitoring runs on proxies; this Chrome only opens queues (queue tab ready)');
+            return;
+        }
         // Never open more monitor tabs than we have items to check — with 1 item
         // we only need 1 worker page, not the full MONITOR_CONCURRENCY.
         const itemCount = (this.config.itemIds || []).length || 1;

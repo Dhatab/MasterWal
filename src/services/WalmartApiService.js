@@ -7,12 +7,18 @@ const {
     detectGettingReadySignal,
     detectAlreadyInLineSignal,
 } = require('./walmartProduct');
+const {
+    tryParseJson,
+    extractQpData,
+    resolveQueueUrl,
+} = require('./walmartQueueData');
 
 // Drop-live signals (queue / getting-ready / waiting-room) bypass max price + 3P filters.
 const DROP_SIGNAL_REASONS = new Set([
     'queue_detected',
     'queue_redirect',
     'getting_ready',
+    'already_in_line',
 ]);
 
 // A real queue is ONLY signalled by a redirect to the /qp waiting room (or a
@@ -40,77 +46,6 @@ function isSoftBlock(url, html) {
 
 function isDropLiveReason(reason) {
     return DROP_SIGNAL_REASONS.has(String(reason || ''));
-}
-
-function tryParseJson(raw) {
-    if (raw == null || raw === '') return null;
-    try {
-        return JSON.parse(raw);
-    } catch {
-        try {
-            return JSON.parse(decodeURIComponent(raw));
-        } catch {
-            return null;
-        }
-    }
-}
-
-function extractQpData(url, html) {
-    const u = String(url || '');
-    const h = String(html || '');
-
-    const fromUrl = u.match(/[?&#]qpdata=([^&#]+)/i);
-    if (fromUrl?.[1]) {
-        const parsed = tryParseJson(fromUrl[1]);
-        if (parsed && typeof parsed === 'object') return parsed;
-    }
-
-    const fromHtmlAttr = h.match(/qpdata=["']([^"']+)["']/i);
-    if (fromHtmlAttr?.[1]) {
-        const parsed = tryParseJson(fromHtmlAttr[1]);
-        if (parsed && typeof parsed === 'object') return parsed;
-    }
-
-    const fromHtmlJson = h.match(/["']qpdata["']\s*:\s*(\{[\s\S]*?\})/);
-    if (fromHtmlJson?.[1]) {
-        const parsed = tryParseJson(fromHtmlJson[1]);
-        if (parsed && typeof parsed === 'object') return parsed;
-    }
-
-    // Embedded URL with qpdata in HTML (redirect / link)
-    const embeddedUrl = h.match(/https?:\/\/[^"'<\s]*\/qp\?[^"'<\s]*qpdata=([^"'<\s&]+)/i)
-        || h.match(/\/qp\?[^"'<\s]*qpdata=([^"'<\s&]+)/i);
-    if (embeddedUrl?.[1]) {
-        const parsed = tryParseJson(embeddedUrl[1]);
-        if (parsed && typeof parsed === 'object') return parsed;
-    }
-
-    return null;
-}
-
-function resolveQueueUrl(itemId, finalUrl, html, qpData) {
-    const u = String(finalUrl || '');
-    if (/\/qp(\?|$|\/)/i.test(u) || /qpdata=/i.test(u)) {
-        return u.startsWith('http') ? u : `https://www.walmart.com${u.startsWith('/') ? u : `/${u}`}`;
-    }
-
-    const embedded = String(html || '').match(/https?:\/\/(?:www\.)?walmart\.com\/qp\?[^"'<\s]+/i)
-        || String(html || '').match(/\/qp\?[^"'<\s]+/i);
-    if (embedded?.[0]) {
-        const found = embedded[0];
-        return found.startsWith('http') ? found : `https://www.walmart.com${found}`;
-    }
-
-    if (qpData && typeof qpData === 'object') {
-        try {
-            const encoded = encodeURIComponent(JSON.stringify(qpData));
-            return `https://www.walmart.com/qp?qpdata=${encoded}`;
-        } catch {
-            // fall through
-        }
-    }
-
-    return `https://www.walmart.com/ip/${itemId}`;
 }
 
 function buildQueueHit(itemId, finalUrl, html, maxPrice) {
@@ -179,9 +114,12 @@ function inspectDropSignals(itemId, finalUrl, html, maxPrice, product = null) {
     if (isQueueResponse(finalUrl, html)) {
         return { __queueHit: true, hit: buildQueueHit(itemId, finalUrl, html || '', maxPrice) };
     }
-    // Getting-ready OR already-in-line both mean the drop is live for monitoring.
-    // Queue open path treats them differently (refresh vs leave alone).
-    if (detectGettingReadySignal(html) || detectAlreadyInLineSignal(html)) {
+    if (detectAlreadyInLineSignal(html)) {
+        const hit = buildGettingReadyHit(itemId, finalUrl, html || '', maxPrice, product);
+        hit.reason = 'already_in_line';
+        return { __queueHit: true, hit };
+    }
+    if (detectGettingReadySignal(html)) {
         return {
             __queueHit: true,
             hit: buildGettingReadyHit(itemId, finalUrl, html || '', maxPrice, product),
@@ -566,7 +504,18 @@ class WalmartApiService {
     // all proxies in parallel. The buyer Chrome sends nothing.
     async checkStockBatchViaWatchers(itemIds) {
         const groups = await this.watcherPool.assignItems(itemIds);
-        if (!groups || !groups.size) return null;
+        if (!groups || !groups.size) {
+            logger.warn('Watcher pool has no healthy proxies this pass — skipping checks (buyer Chrome stays quiet)');
+            return itemIds.map((id) => ({
+                itemId: String(id),
+                eligible: false,
+                inStock: false,
+                reason: 'soft_blocked',
+                softBlock: true,
+                cooled: true,
+                maxPrice: this.getMaxPrice(id),
+            }));
+        }
 
         const spacing = Math.max(0, this.config.stockBatchDelayMs || 0);
         const indexOf = new Map(itemIds.map((id, i) => [String(id), i]));
@@ -614,14 +563,28 @@ class WalmartApiService {
         if (this.config._shuttingDown) return [];
         if (!itemIds?.length) return [];
 
-        // Proxy watchers carry all monitoring when configured — keeps the
-        // logged-in Chrome clean for queue joining.
-        if (this.watcherPool?.isActive()) {
-            const viaWatchers = await this.checkStockBatchViaWatchers(itemIds).catch(err => {
-                logger.error(`Watcher pool pass failed — ${err.message}; falling back to local monitoring`);
-                return null;
-            });
-            if (viaWatchers) return viaWatchers;
+        const proxiesConfigured = (this.config.monitorProxies || []).length > 0;
+
+        // Proxy watchers carry all monitoring when configured — never fall the
+        // logged-in buyer Chrome into monitor traffic (that burns queue identity).
+        if (proxiesConfigured) {
+            if (this.watcherPool?.isActive()) {
+                const viaWatchers = await this.checkStockBatchViaWatchers(itemIds).catch(err => {
+                    logger.error(`Watcher pool pass failed — ${err.message}; skipping this pass (buyer Chrome stays quiet)`);
+                    return null;
+                });
+                if (viaWatchers) return viaWatchers;
+            }
+            logger.error('Watcher pool unavailable — skipping monitor pass (buyer Chrome stays quiet)');
+            return itemIds.map((id) => ({
+                itemId: String(id),
+                eligible: false,
+                inStock: false,
+                reason: 'soft_blocked',
+                softBlock: true,
+                cooled: true,
+                maxPrice: this.getMaxPrice(id),
+            }));
         }
 
         await this.session.ensureBrowserAlive();

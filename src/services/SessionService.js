@@ -103,12 +103,28 @@ class SessionService {
 
     async warmupSession() {
         await this.ensureBrowserAlive();
-        if (!this.page.url().includes('walmart.com')) {
-            await this.page.goto('https://www.walmart.com', {
-                waitUntil: 'domcontentloaded',
-                timeout: this.config.timeout,
-            }).catch(() => {});
+        // Always hit walmart.com so buyer cookies / PX session are warm before
+        // the first monitor pass (commercial "saved session" equivalent).
+        await this.page.goto('https://www.walmart.com', {
+            waitUntil: 'domcontentloaded',
+            timeout: this.config.timeout,
+        }).catch(() => {});
+
+        if (this.authService) {
+            const stillLoggedIn = await this.authService.isLoggedInPassive().catch(() => false);
+            this.loggedIn = !!stillLoggedIn;
+            if (!stillLoggedIn) {
+                logger.error('Buyer session not logged in after warmup — sign in before drop');
+            } else {
+                logger.info('Buyer session verified and warm');
+            }
         }
+
+        await this.pinBuyerLocation().catch((err) => {
+            logger.warn(`Location pin skipped — ${err.message}`);
+        });
+        await this.warmAccountPing().catch(() => {});
+
         // NOTE: the API-worker tab is created lazily (getApiWorkerPage) only if a
         // fetch is ever made without a monitor page — the batch monitor always
         // passes one, so we don't open that extra tab up front anymore.
@@ -128,6 +144,44 @@ class SessionService {
         // (no browser.newPage() cost on the critical path).
         await this.prewarmQueuePage();
         logger.info(`Session warmed — ${concurrency} monitor page(s) + queue tab ready`);
+    }
+
+    async pinBuyerLocation() {
+        const zip = String(this.config.zip || '').trim();
+        if (!zip || !this.page || this.page.isClosed()) return;
+        // Let Walmart set location cookies via their store-finder API — do not
+        // overwrite locGuestData with a guessed format (that can break fulfillment).
+        const ok = await this.page.evaluate(async (postal) => {
+            try {
+                const res = await fetch(
+                    `https://www.walmart.com/store/finder/electrode/api/stores?singleLineAddr=${encodeURIComponent(postal)}&distance=25`,
+                    { credentials: 'include', headers: { Accept: 'application/json' } },
+                );
+                return res.ok;
+            } catch {
+                return false;
+            }
+        }, zip);
+        if (ok) {
+            logger.info(`Buyer location warmed via store finder — ZIP ${zip}`);
+        } else {
+            logger.warn(`Buyer location pin skipped — store finder did not accept ZIP ${zip} (existing cookies kept)`);
+        }
+    }
+
+    async warmAccountPing() {
+        if (!this.page || this.page.isClosed() || !this.loggedIn) return;
+        await this.page.evaluate(async () => {
+            try {
+                await fetch('https://www.walmart.com/account', {
+                    credentials: 'include',
+                    redirect: 'manual',
+                });
+            } catch {
+                // ping is best-effort
+            }
+        });
+        logger.info('Buyer account ping complete');
     }
 
     /**

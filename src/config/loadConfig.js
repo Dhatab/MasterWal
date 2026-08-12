@@ -101,13 +101,26 @@ function loadConfig() {
         monitorFetchTimeoutMs: parseInt(process.env.MONITOR_FETCH_TIMEOUT_MS, 10) || 8000,
         stockBatchDelayMs: parseInt(process.env.STOCK_BATCH_DELAY_MS, 10) || 300,
         queuePageSettleMs: parseInt(process.env.QUEUE_PAGE_SETTLE_MS, 10) || 800,
-        // After landing on /qp, wait this long for the waiting-room app to render
-        // before treating the page as blank (and doing a spaced reload).
+        // After landing on /qp, wait this long per round for body text before
+        // deciding hold-on/blank (never treat length alone as in-line).
         queueRenderWaitMs: parseInt(process.env.QUEUE_RENDER_WAIT_MS, 10) || 6000,
+        // Legacy alias — prefer QUEUE_HOLDON_MAX_RELOADS.
         queueRenderMaxReloads: (() => {
             const n = parseInt(process.env.QUEUE_RENDER_MAX_RELOADS, 10);
             return Number.isFinite(n) && n >= 0 ? n : 2;
         })(),
+        // How long to keep confirming real in-line UI (hold-on/blank reload loop).
+        queueInlineConfirmMs: parseInt(process.env.QUEUE_INLINE_CONFIRM_MS, 10) || 75000,
+        queueHoldonMaxReloads: (() => {
+            const holdon = parseInt(process.env.QUEUE_HOLDON_MAX_RELOADS, 10);
+            if (Number.isFinite(holdon) && holdon >= 0) return holdon;
+            const legacy = parseInt(process.env.QUEUE_RENDER_MAX_RELOADS, 10);
+            if (Number.isFinite(legacy) && legacy >= 0) return Math.max(legacy, 25);
+            return 25;
+        })(),
+        queueHoldonReloadMs: parseInt(process.env.QUEUE_HOLDON_RELOAD_MS, 10) || 2000,
+        // Re-attempt join on an open product tab (no /qp yet) at most this often.
+        queueJoinRetryMs: parseInt(process.env.QUEUE_JOIN_RETRY_MS, 10) || 8000,
         // Product-page traffic soft-block ("getting this item ready") → reload until /qp or join UI
         queueReadyRefreshIntervalMs: parseInt(process.env.QUEUE_READY_REFRESH_INTERVAL_MS, 10) || 1500,
         queueReadyRefreshWindowMs: parseInt(process.env.QUEUE_READY_REFRESH_WINDOW_MS, 10) || 75000,

@@ -92,7 +92,7 @@ class WatcherPool {
         if (this.ready) {
             logger.info(`Watcher pool active — ${this.watchers.length} prox${this.watchers.length === 1 ? 'y' : 'ies'} carrying all monitoring; your Chrome stays silent for queues`);
         } else {
-            logger.error('No watcher proxies came up — falling back to monitoring from your Chrome');
+            logger.error('No watcher proxies came up — buyer Chrome will stay quiet; monitoring skipped until proxies recover');
         }
         return this.ready;
     }

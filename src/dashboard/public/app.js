@@ -486,13 +486,19 @@ function renderHeaderWidgets(bot, settings) {
   const checksPerMin = running && enabledCount ? Math.round((60000 / speed) * enabledCount) : 0;
   if ($('header-checks-pm')) $('header-checks-pm').textContent = `${checksPerMin}`;
 
-  const queuesJoined = (runtime.watchlistStatus || []).filter((r) => r.phase === 'queue_opened').length;
+  const queuesJoined = (runtime.watchlistStatus || []).filter((r) => r.phase === 'in_line').length;
   if ($('header-queues-joined')) $('header-queues-joined').textContent = String(queuesJoined);
 
   const proxyCount = (runtime.watcherProxies && runtime.watcherProxies.length)
     ? runtime.watcherProxies.length
     : (settings.monitorProxies || []).length;
-  if ($('header-proxies-count')) $('header-proxies-count').textContent = proxyCount ? `${proxyCount} Prox${proxyCount === 1 ? 'y' : 'ies'}` : 'Direct IP';
+  if ($('header-proxies-count')) {
+    if (runtime.monitorBlind) {
+      $('header-proxies-count').textContent = 'Monitor blind';
+    } else {
+      $('header-proxies-count').textContent = proxyCount ? `${proxyCount} Prox${proxyCount === 1 ? 'y' : 'ies'}` : 'Direct IP';
+    }
+  }
 
   // Account widget
   const ha = $('header-account-status');
@@ -539,17 +545,24 @@ const PHASE_LABELS = {
   walmart_hit: 'Walmart live',
   queue_detected: 'Queue detected',
   getting_ready: 'Getting ready',
-  queue_opened: 'Queue opened',
+  joining: 'Joining queue',
+  hold_on: 'Hold on…',
+  blank: 'Blank waiting room',
+  challenge: 'Press & Hold',
+  in_line: 'In line',
+  already_in_line: 'In line (page)',
+  queue_opened: 'Joining queue',
   soft_blocked: 'Blocked (retrying)',
   skip: '3rd party',
 };
 
 function stockLabel(row) {
-  if (row.stockInStock) return 'Walmart live';
-  if (row.stockReason === 'third_party_seller') return row.sellerName ? `3rd party (${row.sellerName})` : '3rd party';
   if (row.stockReason === 'queue_detected' || row.stockReason === 'queue_redirect') return 'Queue';
+  if (row.stockReason === 'already_in_line') return 'In line (page)';
   if (row.stockReason === 'getting_ready') return 'Getting ready';
   if (row.stockReason === 'soft_blocked') return 'Blocked';
+  if (row.stockInStock) return 'Walmart live';
+  if (row.stockReason === 'third_party_seller') return row.sellerName ? `3rd party (${row.sellerName})` : '3rd party';
   if (row.stockReason === 'pending') return 'Pending';
   return `OOS (${row.stockReason || 'out'})`;
 }
@@ -628,6 +641,9 @@ function renderWatchlistStatus(bot, settings) {
   if (!isLive) {
     hint.textContent = `${rows.length} saved item(s) — Start to monitor`;
     hint.classList.remove('fast-active');
+  } else if (runtime?.monitorBlind) {
+    hint.textContent = 'Monitor blind — watcher proxies resting. Buyer Chrome stays quiet.';
+    hint.classList.add('fast-active');
   } else if (runtime?.fastPollActive) {
     hint.textContent = `Fast poll — every ${runtime.currentPollIntervalMs}ms`;
     hint.classList.add('fast-active');

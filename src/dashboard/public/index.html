@@ -16,7 +16,7 @@
       };
     }
   </script>
-  <link rel="stylesheet" href="/styles.css?v=12" />
+  <link rel="stylesheet" href="/styles.css?v=15" />
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans antialiased min-h-screen">
   <div class="app-layout">
@@ -399,7 +399,7 @@
                     <div class="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold text-xs">D</div>
                     <div>
                       <h3 class="text-sm font-bold text-slate-900">Monitoring Proxies</h3>
-                      <p class="text-[11px] text-slate-500">Run all stock checks through proxies so your Chrome stays clean for queues</p>
+                      <p class="text-[11px] text-slate-500">Watcher pool monitors on proxies; buyer Chrome only joins queues (keep it on a clean home/residential IP)</p>
                     </div>
                   </div>
                 </div>
@@ -412,7 +412,7 @@
                     <label class="form-label" for="fallbackProxyInput">Fallback / Residential Proxy</label>
                     <input id="fallbackProxyInput" type="text" placeholder="http://user:pass@gateway:port" class="form-input font-mono text-xs mb-3" spellcheck="false" />
                     <div class="text-xs text-slate-500 leading-relaxed bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                      <strong>How proxies work:</strong> Stock checks split evenly across your list. If one hits captcha blocks, it rests ~10 min while the fallback (or the others) cover its items. Takes effect on next bot start.
+                      <strong>Pro setup:</strong> Prefer ISP/static for monitors. Buyer Chrome stays signed in and quiet until a drop. Start the bot well before drop so the session is warm. Stock checks split across the pool; blocked proxies rest ~10 min.
                     </div>
                   </div>
                 </div>
@@ -519,6 +519,6 @@
     </main>
   </div>
 
-  <script src="/app.js?v=12"></script>
+  <script src="/app.js?v=15"></script>
 </body>
 </html>

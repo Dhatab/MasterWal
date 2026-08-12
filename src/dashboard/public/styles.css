@@ -242,8 +242,9 @@ body {
 
 .phase-watching { background-color: #F1F5F9; color: #475569; }
 .phase-queue_detected, .phase-walmart_hit { background-color: var(--success-bg); color: var(--success); }
-.phase-getting_ready { background-color: var(--warning-bg); color: var(--warning); }
-.phase-queue_opened { background-color: #DBEAFE; color: var(--brand-blue); }
+.phase-getting_ready, .phase-joining, .phase-hold_on, .phase-blank { background-color: var(--warning-bg); color: var(--warning); }
+.phase-in_line, .phase-queue_opened { background-color: #DBEAFE; color: var(--brand-blue); }
+.phase-challenge { background-color: var(--danger-bg); color: var(--danger); }
 .phase-soft_blocked { background-color: var(--danger-bg); color: var(--danger); }
 .phase-skip { background-color: #F1F5F9; color: #94A3B8; }
 

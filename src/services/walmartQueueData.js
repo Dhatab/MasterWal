@@ -62,9 +62,13 @@ function absoluteWalmartUrl(url) {
     return null;
 }
 
+function isQueueItUrl(url) {
+    return /queue-it\.net/i.test(String(url || ''));
+}
+
 function isQueuePageUrl(url) {
     const u = String(url || '');
-    return /\/qp(\?|$|\/)/i.test(u) || /[?&]qpdata=/i.test(u);
+    return /\/qp(\?|$|\/)/i.test(u) || /[?&]qpdata=/i.test(u) || isQueueItUrl(u);
 }
 
 function resolveQueueUrl(itemId, finalUrl, html, qpData) {
@@ -133,10 +137,13 @@ function pickTicketWaitingRoomUrl(ticketJson, ticketText, qpData, queueUrl) {
     const json = ticketJson && typeof ticketJson === 'object' ? ticketJson : null;
     const candidates = [
         json?.redirectUrl,
+        json?.redirect_url,
         json?.redirect,
         json?.waitingRoomUrl,
         json?.qpUrl,
         json?.queueUrl,
+        json?.targetUrl,
+        json?.location,
     ];
     for (const c of candidates) {
         if (typeof c !== 'string') continue;
@@ -171,4 +178,5 @@ module.exports = {
     pickTicketWaitingRoomUrl,
     queueIdentity,
     isQueuePageUrl,
+    isQueueItUrl,
 };

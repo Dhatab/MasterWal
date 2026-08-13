@@ -11,7 +11,7 @@ const logger = require('../utils/logger');
 
 const PORT = parseInt(process.env.DASHBOARD_PORT, 10) || 3848;
 const logBuffer = [];
-const MAX_LOG_BUFFER = 500;
+const MAX_LOG_BUFFER = 8000;
 
 logBus.on('log', (entry) => {
     logBuffer.push(entry);

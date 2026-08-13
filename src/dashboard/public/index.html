@@ -16,7 +16,7 @@
       };
     }
   </script>
-  <link rel="stylesheet" href="/styles.css?v=15" />
+  <link rel="stylesheet" href="/styles.css?v=16" />
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans antialiased min-h-screen">
   <div class="app-layout">
@@ -226,6 +226,7 @@
                 </div>
                 <div class="flex items-center gap-1.5">
                   <button id="copyLogBtn" class="btn-ghost-sm" type="button" title="Copy to Clipboard">Copy</button>
+                  <button type="button" class="btn-ghost-sm download-log-btn" title="Download entire log as a text file">Download .txt</button>
                   <button id="clearLogBtn" class="btn-ghost-sm" type="button" title="Clear Console">Clear</button>
                 </div>
               </div>
@@ -506,9 +507,12 @@
               <h2 class="text-base font-bold text-slate-900">Live Activity Console</h2>
               <p class="text-xs text-slate-500 mt-0.5">Full stream of stock checks, queue signals, and errors.</p>
             </div>
-            <div class="flex items-center gap-2">
-              <span class="text-xs text-slate-500 font-medium">Auto Scroll:</span>
-              <input type="checkbox" id="consoleAutoScroll" checked class="w-4 h-4 accent-blue-600" />
+            <div class="flex items-center gap-3">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <span class="text-xs text-slate-500 font-medium">Auto Scroll:</span>
+                <input type="checkbox" id="consoleAutoScroll" checked class="w-4 h-4 accent-blue-600" />
+              </label>
+              <button type="button" class="btn-ghost-sm download-log-btn" title="Download entire log as a text file">Download .txt</button>
             </div>
           </div>
           <div class="card-panel">
@@ -519,6 +523,6 @@
     </main>
   </div>
 
-  <script src="/app.js?v=15"></script>
+  <script src="/app.js?v=16"></script>
 </body>
 </html>

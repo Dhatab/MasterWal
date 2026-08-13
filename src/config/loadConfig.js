@@ -115,10 +115,15 @@ function loadConfig() {
             const holdon = parseInt(process.env.QUEUE_HOLDON_MAX_RELOADS, 10);
             if (Number.isFinite(holdon) && holdon >= 0) return holdon;
             const legacy = parseInt(process.env.QUEUE_RENDER_MAX_RELOADS, 10);
-            if (Number.isFinite(legacy) && legacy >= 0) return Math.max(legacy, 25);
-            return 25;
+            if (Number.isFinite(legacy) && legacy >= 0) return Math.max(legacy, 6);
+            return 6;
         })(),
-        queueHoldonReloadMs: parseInt(process.env.QUEUE_HOLDON_RELOAD_MS, 10) || 2000,
+        // How long hold-on must stay stuck before ONE full refresh (Queue-it JS
+        // usually seats you without a reload; spam-refresh restarts assignment).
+        queueHoldonReloadMs: parseInt(process.env.QUEUE_HOLDON_RELOAD_MS, 10) || 8000,
+        queueTicketAttempts: parseInt(process.env.QUEUE_TICKET_ATTEMPTS, 10) || 12,
+        queueTicketRetryDelayMs: parseInt(process.env.QUEUE_TICKET_RETRY_DELAY_MS, 10) || 200,
+        queueTicketRetryMs: parseInt(process.env.QUEUE_TICKET_RETRY_MS, 10) || 1000,
         // Re-attempt join on an open product tab (no /qp yet) at most this often.
         queueJoinRetryMs: parseInt(process.env.QUEUE_JOIN_RETRY_MS, 10) || 8000,
         // Product-page traffic soft-block ("getting this item ready") → reload until /qp or join UI

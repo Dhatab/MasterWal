@@ -378,13 +378,9 @@ class MasterWal {
         const hasQp = isQueuePageUrl(result?.queueUrl);
 
         // Already on /qp — only re-enter if the monitor has a NEW queue identity.
-        // Same waiting room must never be navigated again (dumps seats).
+        // Same waiting room must never be navigated again (dumps seats / hold-on).
         if (this.queueService?.isOnQueuePage(itemId)) {
-            if (hasQp && this.queueService.isNewQueueIdentity(itemId, result.queueUrl, result.qpData)) {
-                return true;
-            }
-            const last = this._lastJoinAttempt.get(key) || 0;
-            return Date.now() - last >= 15000;
+            return hasQp && this.queueService.isNewQueueIdentity(itemId, result.queueUrl, result.qpData);
         }
 
         if (hasQp) return true;
@@ -457,8 +453,8 @@ class MasterWal {
                     } else {
                         logger.warn(`DROP SIGNAL - walmart_in_stock - ${this.formatItem(itemId)} — opening now`);
                     }
-                } else if (hasQp) {
-                    logger.warn(`DROP SIGNAL - /qp upgrade for ${this.formatItem(itemId)} — navigating existing tab to waiting room`);
+                } else if (hasQp && this.queueService?.isNewQueueIdentity(itemId, queueUrl, result?.qpData)) {
+                    logger.warn(`DROP SIGNAL - /qp upgrade for ${this.formatItem(itemId)} — new queue identity, navigating`);
                 }
 
                 let queueResult = null;
@@ -514,6 +510,12 @@ class MasterWal {
 
         try {
             this.reconcileQueueTabs();
+            if (this.queueService) {
+                const promotions = await this.queueService.peekOpenQueueTabs();
+                for (const promo of promotions) {
+                    if (promo?.itemId) this.applyQueueResult(promo.itemId, promo);
+                }
+            }
             this.config._isFastPoll = Date.now() < this.fastPollUntil;
             const results = await this.apiService.checkStockBatch(this.watchlist);
             this.lastPassAt = new Date().toISOString();

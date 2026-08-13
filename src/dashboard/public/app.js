@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DASHBOARD_UI_VERSION = 'v12';
+const DASHBOARD_UI_VERSION = 'v16';
 console.info(`[MasterWal] dashboard UI ${DASHBOARD_UI_VERSION}`);
 
 const logView = $('logView');
@@ -951,6 +951,57 @@ $('copyLogBtn').addEventListener('click', async () => {
     setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
   }
 });
+
+function formatLogEntry(entry) {
+  const ts = entry.timestamp || '';
+  const level = String(entry.level || 'info').toUpperCase().padEnd(5);
+  return `${ts}  ${level}  ${entry.message || ''}`;
+}
+
+function logTextFromDom() {
+  const source = (rawConsole && rawConsole.querySelectorAll('.log-line').length) ? rawConsole : logView;
+  return [...source.querySelectorAll('.log-line')].map((el) => el.textContent).join('\n');
+}
+
+function triggerTxtDownload(text, filename) {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function downloadFullLog(btn) {
+  const prev = btn.textContent;
+  let text = '';
+  try {
+    const res = await fetch('/api/logs');
+    const logs = await res.json();
+    if (Array.isArray(logs) && logs.length) {
+      text = logs.map(formatLogEntry).join('\n') + '\n';
+    }
+  } catch {
+    text = '';
+  }
+  if (!text.trim()) text = logTextFromDom();
+  if (!text.trim()) {
+    btn.textContent = 'Log empty';
+    setTimeout(() => { btn.textContent = prev; }, 1500);
+    return;
+  }
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  triggerTxtDownload(text, `masterwal-log-${stamp}.txt`);
+  btn.textContent = 'Downloaded';
+  setTimeout(() => { btn.textContent = prev; }, 1500);
+}
+
+for (const btn of document.querySelectorAll('.download-log-btn')) {
+  btn.addEventListener('click', () => downloadFullLog(btn));
+}
 
 /* ================================================================
    Boot

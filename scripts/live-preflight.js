@@ -2,7 +2,7 @@
  * Live preflight: verify monitor proxies against Walmart, then exercise
  * queue confirmation against a local fake /qp waiting room (no real drop needed).
  *
- * Usage: node scripts/live-preflight.js
+ * Usage: node scripts/live-preflight.js [--queue-only|--proxies-only]
  */
 const http = require('http');
 const puppeteer = require('puppeteer');
@@ -17,6 +17,11 @@ const IN_LINE_HTML = `<!doctype html><html><body><h1>You're in line</h1><p>Your 
 const BLANK_HTML = `<!doctype html><html><body></body></html>`;
 const PX_HTML = `<!doctype html><html><body><h1>Press and Hold</h1><p>Robot or human?</p><div id="px-captcha" style="width:200px;height:80px;background:#ccc">Press & Hold</div></body></html>`;
 const FALSE_LOCK_HTML = `<!doctype html><html><head><script>const copy = "you're in line"; const wait = "estimated wait";</script></head><body><h1>Hold on a moment</h1><p>Hang on, we'll get you in a moment.</p></body></html>`;
+// Wording the bot has never been taught. The Aug 13 drop died here: the old
+// classifier called this "unknown UI" and abandoned the tab after 2 rounds.
+const UNKNOWN_HTML = `<!doctype html><html><body><h1>Just a second</h1><p>Thanks for your patience while we sort out the next step for this order.</p></body></html>`;
+// Real waiting-room copy that never says the literal phrase "you're in line".
+const SEATED_NO_PHRASE_HTML = `<!doctype html><html><body><h1>Almost your turn</h1><p>Estimated wait: 6 minutes. Keep this page open.</p></body></html>`;
 
 function fail(msg) {
     console.error(`FAIL  ${msg}`);
@@ -54,7 +59,18 @@ function startFakeQueueServer() {
             res.end(hits[kind] <= 2 ? HOLD_ON_HTML : IN_LINE_HTML);
             return;
         }
+        // The Aug 13 shape: unrecognised copy that only seats you after the
+        // number of refreshes a person had to do by hand.
+        if (kind === 'unknown-then-inline') {
+            res.end(hits[kind] <= 4 ? UNKNOWN_HTML : IN_LINE_HTML);
+            return;
+        }
+        if (kind === 'blank-then-inline') {
+            res.end(hits[kind] <= 2 ? BLANK_HTML : IN_LINE_HTML);
+            return;
+        }
         if (kind === 'inline') return void res.end(IN_LINE_HTML);
+        if (kind === 'seated-no-phrase') return void res.end(SEATED_NO_PHRASE_HTML);
         if (kind === 'hold') return void res.end(HOLD_ON_HTML);
         if (kind === 'px') return void res.end(PX_HTML);
         if (kind === 'false-lock') return void res.end(FALSE_LOCK_HTML);
@@ -91,9 +107,11 @@ async function testFakeQueue(config) {
         ...config,
         discordWebhook: '',
         queueInlineConfirmMs: 14000,
-        queueHoldonMaxReloads: 6,
-        queueHoldonReloadMs: 700,
-        queueRenderWaitMs: 1200,
+        // Compressed cadence so a 14s window still exercises several refreshes.
+        queueReloadMs: 600,
+        queueReloadMaxMs: 1200,
+        queueTicketRetryMs: 400,
+        queueRedirectSettleMs: 600,
         timeout: 15000,
     };
     const queue = new WalmartQueueService(mockSession(), queueConfig);
@@ -140,11 +158,32 @@ async function testFakeQueue(config) {
             return pass(`script-only in-line copy did not lock (phase=${r.phase})`);
         });
 
+        // The regression that cost the Aug 13 drop.
+        const unknownFlip = await runCase('unknown-then-inline', 'FAKE-UNKNOWN', (r) => {
+            if (!r.inLine) return fail(`unknown-then-inline: gave up on unrecognised copy ${JSON.stringify(r)}`);
+            if (r.reloads < 3) return fail(`unknown-then-inline: expected to keep refreshing, only did ${r.reloads}`);
+            return pass(`unrecognised copy kept being worked and seated after ${r.reloads} refresh(es)`);
+        });
+
+        const blankFlip = await runCase('blank-then-inline', 'FAKE-BLANKFLIP', (r) => {
+            if (!r.inLine) return fail(`blank-then-inline: expected inLine after reloads, got ${JSON.stringify(r)}`);
+            return pass(`blank page recovered to inLine after ${r.reloads} refresh(es)`);
+        });
+
+        const seatedNoPhrase = await runCase('seated-no-phrase', 'FAKE-SEATED', (r) => {
+            if (!r.inLine) return fail(`seated-no-phrase: real seat not recognised ${JSON.stringify(r)}`);
+            if (r.reloads > 0) return fail(`seated-no-phrase: refreshed a seated room ${r.reloads} time(s)`);
+            return pass('seat without the literal "in line" phrase locked without a refresh');
+        });
+
         void inline;
         void holdFlip;
         void blank;
         void px;
         void falseLock;
+        void unknownFlip;
+        void blankFlip;
+        void seatedNoPhrase;
     } finally {
         await browser.close().catch(() => {});
         await new Promise((resolve) => server.close(resolve));
@@ -207,17 +246,19 @@ async function testWatcherProxies(config) {
 
 async function main() {
     const config = loadConfig();
+    const queueOnly = process.argv.includes('--queue-only');
+    const proxiesOnly = process.argv.includes('--proxies-only');
     console.log('MasterWal live preflight');
     console.log(`Account: ${config.walmartEmail || '(missing)'}`);
     console.log(`Watchlist: ${(config.itemIds || []).length} SKU(s)`);
 
-    const proxyOk = await testWatcherProxies(config);
-    const queueOk = await testFakeQueue(config);
+    const proxyOk = queueOnly ? null : await testWatcherProxies(config);
+    const queueOk = proxiesOnly ? null : await testFakeQueue(config);
 
     console.log('\n=== Summary ===');
-    console.log(`Proxies / live Walmart monitor: ${proxyOk ? 'PASS' : 'FAIL'}`);
-    console.log(`Fake waiting-room confirm:      ${queueOk ? 'PASS' : 'FAIL'}`);
-    if (!proxyOk || !queueOk) process.exit(1);
+    if (proxyOk !== null) console.log(`Proxies / live Walmart monitor: ${proxyOk ? 'PASS' : 'FAIL'}`);
+    if (queueOk !== null) console.log(`Fake waiting-room confirm:      ${queueOk ? 'PASS' : 'FAIL'}`);
+    if (proxyOk === false || queueOk === false) process.exit(1);
     console.log('Preflight OK — start the dashboard bot when you are ready for the drop.');
 }
 

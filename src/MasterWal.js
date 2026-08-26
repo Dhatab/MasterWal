@@ -267,7 +267,7 @@ class MasterWal {
         } else if (queueResult?.inLine) {
             content = `MasterWal: **IN LINE** — ${itemLine}${pricePart}\nConfirmed in waiting room — leave the tab alone.\n${url}`;
         } else if (queueResult?.holdOn || queueResult?.blank || queueResult?.phase === 'hold_on' || queueResult?.phase === 'blank') {
-            content = `MasterWal: **NOT CONFIRMED IN LINE** — ${itemLine}${pricePart}\nWaiting room open but not in line yet — refresh the tab manually if needed.\n${url}`;
+            content = `MasterWal: **NOT IN LINE YET** — ${itemLine}${pricePart}\nWaiting room open but it hasn't seated us. The bot is still retrying — check the tab.\n${url}`;
         } else if (isQueue && queueResult?.opened) {
             content = `MasterWal: **QUEUE DETECTED — JOINING** — ${itemLine}${pricePart}\nWaiting room open; confirming in-line (not locked yet).\n${url}`;
         } else if (isGettingReady && queueResult?.opened) {
@@ -315,7 +315,6 @@ class MasterWal {
         const key = String(itemId);
         if (queueResult?.inLine || queueResult?.alreadyInQueue) {
             this.markInLine(itemId);
-            logger.warn(`[QUEUE] In line for ${this.formatItem(itemId)} — done for this item`);
             return 'in_line';
         }
         if (queueResult?.opened || queueResult?.inFlight || queueResult?.reason === 'already_opening') {
@@ -335,7 +334,7 @@ class MasterWal {
         }
         this.queueOpenedItems.delete(key);
         this.queuePhases.delete(key);
-        this.queueService.resetItem(itemId);
+        this.queueService?.resetItem(itemId);
         return 'failed';
     }
 
@@ -513,7 +512,13 @@ class MasterWal {
             if (this.queueService) {
                 const promotions = await this.queueService.peekOpenQueueTabs();
                 for (const promo of promotions) {
-                    if (promo?.itemId) this.applyQueueResult(promo.itemId, promo);
+                    if (!promo?.itemId) continue;
+                    this.applyQueueResult(promo.itemId, promo);
+                    // A seat won by the background retry loop still deserves the ping.
+                    if (promo.inLine) {
+                        const stock = this.stockStatus.get(String(promo.itemId));
+                        this.maybeNotifyDiscord(promo.itemId, stock, promo, false);
+                    }
                 }
             }
             this.config._isFastPoll = Date.now() < this.fastPollUntil;

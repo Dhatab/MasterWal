@@ -25,6 +25,7 @@ const QUEUE_BUTTON_PATTERNS = [
 ];
 
 // Visible-text only. Keep TIGHT — bundled JS and marketing copy must never lock.
+// Safe to trust ANYWHERE, including a product page.
 const ALREADY_IN_QUEUE_PATTERNS = [
     /you'?re in line/i,
     /you are in line/i,
@@ -36,6 +37,21 @@ const ALREADY_IN_QUEUE_PATTERNS = [
     /your\s+spot\s+in\s+(line|queue)/i,
     /\d+\s+people\s+ahead/i,
     /you'?re\s+#\s*\d+/i,
+];
+
+// Only trusted while the tab is actually ON a /qp waiting room. Too loose for a
+// product page (e.g. "estimated wait" also shows up in delivery copy) but on /qp
+// these phrasings only ever mean we already have a seat.
+const IN_LINE_ON_QUEUE_PAGE_PATTERNS = [
+    /estimated wait/i,
+    /wait\s*time/i,
+    /(saved|holding|reserved)\s+your\s+(spot|place)/i,
+    /almost your turn/i,
+    /it'?s your turn/i,
+    /ahead of you/i,
+    /people\s+in\s+(line|front)/i,
+    /keep this (page|window|tab) open/i,
+    /do not (close|refresh) (this|the) (page|window|tab)/i,
 ];
 
 const HOLD_ON_PATTERNS = [
@@ -51,14 +67,22 @@ const HOLD_ON_PATTERNS = [
 function looksHoldOn(text) {
     const t = String(text || '');
     if (HOLD_ON_PATTERNS.some((rx) => rx.test(t))) return true;
-    // Walmart/Queue-it variants: "Hold on a minute, we're trying to get you in"
+    // Walmart variants: "Hold on a minute, we're trying to get you in"
     if (/hold on/i.test(t) && /get you in|waiting room|in line|in the queue/i.test(t)) return true;
     return false;
 }
 
-function looksInLine(text) {
+function looksInLine(text, onQueuePage = false) {
     const t = String(text || '');
-    return ALREADY_IN_QUEUE_PATTERNS.some((rx) => rx.test(t)) || detectAlreadyInLineSignal(t);
+    // Hold-on copy sometimes contains "waiting room"/"in line" as the thing it is
+    // still TRYING to do — it must never satisfy the looser on-/qp patterns.
+    if (looksHoldOn(t)) {
+        return ALREADY_IN_QUEUE_PATTERNS.some((rx) => rx.test(t));
+    }
+    if (ALREADY_IN_QUEUE_PATTERNS.some((rx) => rx.test(t))) return true;
+    if (detectAlreadyInLineSignal(t)) return true;
+    if (onQueuePage && IN_LINE_ON_QUEUE_PAGE_PATTERNS.some((rx) => rx.test(t))) return true;
+    return false;
 }
 
 function normalizeWalmartUrl(url, itemId) {
@@ -84,6 +108,12 @@ class WalmartQueueService {
         this._broughtToFront = new Set();
         this._joinContext = new Map();
         this._lastTicketRetry = new Map();
+        this._lastReloadAt = new Map();
+        this._reloadCount = new Map();
+        this._loggedCopy = new Map();
+        this._loggedTicketError = new Set();
+        this._ticketClaimed = new Set();
+        this._working = new Set();
     }
 
     stashJoinContext(itemId, qpData, queueUrl) {
@@ -96,7 +126,7 @@ class WalmartQueueService {
     }
 
     isIdle() {
-        return this._queueInFlight.size === 0;
+        return this._queueInFlight.size === 0 && this._working.size === 0;
     }
 
     formatItem(itemId) {
@@ -199,10 +229,9 @@ class WalmartQueueService {
     }
 
     async pageLooksAlreadyInQueue(page) {
-        return page.evaluate((patterns) => {
-            const body = (document.body?.innerText || document.body?.textContent || '').slice(0, 8000);
-            return patterns.some(p => new RegExp(p.source, p.flags).test(body));
-        }, ALREADY_IN_QUEUE_PATTERNS.map(rx => ({ source: rx.source, flags: rx.flags }))).catch(() => false);
+        const text = await this.getVisibleText(page);
+        const onQueuePage = isQueuePageUrl(await this.getPageUrl(page, ''));
+        return looksInLine(text, onQueuePage);
     }
     async pageHasPxChallenge(page) {
         return page.evaluate(() => {
@@ -216,24 +245,60 @@ class WalmartQueueService {
         }).catch(() => false);
     }
 
-    async peekQueueState(page, itemId) {
-        const body = await this.getVisibleText(page);
+    /**
+     * The only page classifier. A waiting room has exactly three states that
+     * matter:
+     *   in_line   — we hold a seat. Never touch the tab again.
+     *   challenge — PerimeterX wants a human. Never touch the tab again.
+     *   unseated  — anything else (blank, "hold on a moment", copy we don't
+     *               recognise). We hold NO seat, so working the tab is free.
+     * Collapsing blank/hold-on/unknown into one "unseated" bucket is deliberate:
+     * guessing Walmart's exact copy is what previously stranded us on hold-on.
+     */
+    async readQueueState(page, itemId) {
+        const url = await this.getPageUrl(page, '');
+        const onQueuePage = isQueuePageUrl(url);
+        const text = await this.getVisibleText(page);
+
         if (await this.pageHasPxChallenge(page)) {
             this.notifyChallenge(itemId);
-            return { inLine: false, challenge: true, holdOn: false, blank: false, phase: 'challenge' };
+            return { inLine: false, challenge: true, unseated: false, phase: 'challenge', url, text, onQueuePage };
         }
-        if (looksInLine(body) || await this.pageLooksAlreadyInQueue(page)) {
-            return { inLine: true, challenge: false, holdOn: false, blank: false, phase: 'in_line' };
+        if (looksInLine(text, onQueuePage)) {
+            return { inLine: true, challenge: false, unseated: false, phase: 'in_line', url, text, onQueuePage };
         }
-        const holdOn = looksHoldOn(body);
-        const blank = !holdOn && body.trim().length < 40;
+
+        const holdOn = looksHoldOn(text);
+        const blank = text.trim().length < 40;
         return {
             inLine: false,
             challenge: false,
+            unseated: true,
             holdOn,
             blank,
             phase: holdOn ? 'hold_on' : (blank ? 'blank' : 'joining'),
+            url,
+            text,
+            onQueuePage,
         };
+    }
+
+    /**
+     * Record what the waiting room actually says, once per distinct wording.
+     * When Walmart ships copy we don't match, this log is the only way to learn
+     * what to add — guessing blind is what cost the Aug 13 drop. Logging on
+     * change (not once) captures the blank → hold-on → seated progression.
+     */
+    logQueueCopy(itemId, state) {
+        const key = String(itemId);
+        const snippet = String(state.text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const seen = this._loggedCopy.get(key) || [];
+        if (seen.includes(snippet) || seen.length >= 4) return;
+        this._loggedCopy.set(key, [...seen, snippet]);
+        logger.warn(`[QUEUE] Waiting-room copy for ${this.formatItem(itemId)} (${state.phase}) — "${snippet || '(page rendered empty)'}"`);
+        if (seen.length === 0) {
+            logger.info(`[QUEUE] Waiting-room URL for ${this.formatItem(itemId)} — ${state.url}`);
+        }
     }
 
     async findAndClickQueueButton(page) {
@@ -261,9 +326,9 @@ class WalmartQueueService {
     }
 
     /**
-     * Commercial join: issueTicket from the signed-in Chrome context (cookies
-     * included). A 200/redirect is the actual seat — /qp without a ticket is
-     * the hold-on interstitial.
+     * issueTicket from the tab's own context so the request carries the signed-in
+     * cookies. Referer/Origin are forbidden fetch headers — the browser sets them
+     * from the page, which is exactly what we want here.
      */
     async fetchIssueTicket(page, ticketUrl) {
         return page.evaluate(async (url) => {
@@ -275,8 +340,6 @@ class WalmartQueueService {
                     headers: {
                         Accept: '*/*',
                         'Accept-Language': 'en-US,en;q=0.9',
-                        Referer: 'https://www.walmart.com/',
-                        Origin: 'https://www.walmart.com',
                     },
                 });
                 const text = await res.text();
@@ -315,96 +378,78 @@ class WalmartQueueService {
         return pickTicketWaitingRoomUrl(result?.json, result?.text, qpData, queueUrl);
     }
 
-    async issueTicketFromSession(page, itemId, qpData, queueUrl, opts = {}) {
+    /**
+     * Ask Walmart for a ticket using THIS tab's own queue token.
+     *
+     * The token in the live /qp URL was minted for the signed-in buyer session.
+     * The monitor's copy came from a logged-out proxy context, and replaying it
+     * is what made issueTicket answer HTTP 500 and strand us on "hold on a
+     * moment" — so the live URL always wins over the stashed monitor data.
+     */
+    async issueTicketOnPage(page, itemId) {
+        const key = String(itemId);
+        const ctx = this._joinContext.get(key) || {};
+        const liveUrl = await this.getPageUrl(page, '');
+        const liveQp = extractQpData(liveUrl, '');
+        const qpData = liveQp || ctx.qpData || null;
+        const queueUrl = isQueuePageUrl(liveUrl) ? liveUrl : (ctx.queueUrl || null);
+
         const ticketUrl = resolveIssueTicketUrl(qpData, queueUrl);
         if (!ticketUrl) return { ok: false, reason: 'no_ticket_url' };
 
-        const maxAttempts = Math.max(1, opts.attempts ?? this.config.queueTicketAttempts ?? 12);
-        const quiet = !!opts.quiet;
-        const gapMs = Math.max(80, opts.delayMs ?? this.config.queueTicketRetryDelayMs ?? 200);
+        const result = await this.fetchIssueTicket(page, ticketUrl).catch(err => ({
+            ok: false,
+            error: err?.message || 'evaluate_failed',
+        }));
 
-        try {
-            const here = await this.getPageUrl(page, '');
-            // Never bounce a Queue-it /qp tab back to walmart.com home.
-            if (!/walmart\.com|queue-it/i.test(here)) {
-                await this.session.ensurePageOnWalmart(page);
-            }
-            if (!quiet) {
-                logger.warn(`[QUEUE] Issuing ticket for ${this.formatItem(itemId)} via signed-in session`);
-            }
-
-            let result = null;
-            for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-                result = await this.fetchIssueTicket(page, ticketUrl);
-                if (this.ticketResultLooksGood(result)) break;
+        if (!this.ticketResultLooksGood(result)) {
+            // Once per item: the real error body is the only clue we get about
+            // why Walmart refuses to seat us.
+            if (!this._loggedTicketError.has(key)) {
+                this._loggedTicketError.add(key);
                 const why = result?.error || `HTTP ${result?.status || '?'}`;
-                if (!quiet && (attempt === 1 || attempt === maxAttempts || attempt % 4 === 0)) {
-                    logger.warn(`[QUEUE] Ticket fetch failed for ${this.formatItem(itemId)} — ${why} (attempt ${attempt}/${maxAttempts})`);
-                }
-                if (attempt < maxAttempts) await delay(gapMs);
+                const snippet = String(result?.text || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+                logger.warn(`[QUEUE] issueTicket refused for ${this.formatItem(itemId)} — ${why}${snippet ? ` — ${snippet}` : ''}`);
+                logger.info(`[QUEUE] issueTicket URL for ${this.formatItem(itemId)} — ${ticketUrl}`);
             }
-
-            this._lastTicketRetry.set(String(itemId), Date.now());
-
-            if (!this.ticketResultLooksGood(result)) {
-                if (!quiet) {
-                    const snippet = String(result?.text || '').replace(/\s+/g, ' ').slice(0, 160);
-                    if (snippet) logger.warn(`[QUEUE] Ticket body for ${this.formatItem(itemId)} — ${snippet}`);
-                }
-                return { ok: false, reason: 'ticket_failed', status: result?.status, ticketUrl };
-            }
-
-            const waitingRoomUrl = this.resolveTicketWaitingRoom(result, qpData, queueUrl);
-            if (!waitingRoomUrl || (!isQueuePageUrl(waitingRoomUrl) && !isQueueItUrl(waitingRoomUrl))) {
-                if (!quiet) logger.warn(`[QUEUE] Ticket OK for ${this.formatItem(itemId)} but no /qp URL — falling back`);
-                return { ok: false, reason: 'no_qp_url', ticketUrl };
-            }
-
-            if (!quiet) logger.warn(`[QUEUE] Ticket issued for ${this.formatItem(itemId)} — opening waiting room`);
-            return {
-                ok: true,
-                ticketUrl,
-                waitingRoomUrl,
-                status: result.status,
-            };
-        } catch (err) {
-            if (!quiet) {
-                logger.warn(`[QUEUE] Ticket join error for ${this.formatItem(itemId)} — ${err.message} (falling back)`);
-            }
-            return { ok: false, reason: 'ticket_error', error: err.message, ticketUrl };
+            return { ok: false, reason: 'ticket_failed', status: result?.status, ticketUrl };
         }
+
+        const waitingRoomUrl = this.resolveTicketWaitingRoom(result, qpData, queueUrl);
+        return {
+            ok: true,
+            ticketUrl,
+            waitingRoomUrl: waitingRoomUrl || queueUrl || null,
+            status: result.status,
+        };
     }
 
-    /** Ticket URL if fetch worked; else issueTicket so Chrome can follow Queue-it redirects. */
-    async resolveJoinUrl(page, itemId, qpData, preferredQueueUrl) {
-        this.stashJoinContext(itemId, qpData, preferredQueueUrl);
-        const ticket = await this.issueTicketFromSession(page, itemId, qpData, preferredQueueUrl);
-        if (ticket.ok && ticket.waitingRoomUrl) return ticket.waitingRoomUrl;
-        if (ticket.ticketUrl) {
-            logger.warn(`[QUEUE] Ticket fetch failed for ${this.formatItem(itemId)} — navigating ticket URL in Chrome`);
-            return ticket.ticketUrl;
-        }
-        return preferredQueueUrl;
-    }
-
+    /**
+     * Navigate to the product page and let Walmart hand this session its own /qp
+     * token, exactly like a human opening the listing. `fallbackUrl` (the
+     * monitor's /qp) is only used if Walmart declines to redirect us.
+     */
     async gotoWaitingRoom(page, itemId, url, fallbackUrl) {
+        // Counts as a load, so the refresh cadence starts from here rather than
+        // firing a pointless reload the instant we arrive.
+        this._lastReloadAt.set(String(itemId), Date.now());
         await page.goto(url, {
             waitUntil: 'domcontentloaded',
             timeout: this.config.timeout,
         });
 
-        const settleUntil = Date.now() + 3500;
+        const settleUntil = Date.now() + Math.max(500, this.config.queueRedirectSettleMs || 3500);
         let landed = await this.getPageUrl(page, url);
         while (Date.now() < settleUntil) {
             landed = await this.getPageUrl(page, url);
+            if (isQueuePageUrl(landed)) return landed;
             const body = await this.getVisibleText(page);
             if (looksInLine(body) || looksHoldOn(body)) return landed;
-            if (isQueuePageUrl(landed) || isQueueItUrl(landed)) return landed;
             await delay(200);
         }
 
-        if (fallbackUrl && fallbackUrl !== url && !isQueuePageUrl(landed) && !isQueueItUrl(landed)) {
-            logger.warn(`[QUEUE] Ticket navigation missed waiting room for ${this.formatItem(itemId)} — opening /qp`);
+        if (fallbackUrl && fallbackUrl !== url && !isQueuePageUrl(landed)) {
+            logger.warn(`[QUEUE] ${this.formatItem(itemId)} did not redirect to a waiting room — trying the monitor's /qp`);
             await page.goto(fallbackUrl, {
                 waitUntil: 'domcontentloaded',
                 timeout: this.config.timeout,
@@ -414,42 +459,100 @@ class WalmartQueueService {
         return landed;
     }
 
-    async retryTicketOnHoldOn(itemId, page, { confirm = true } = {}) {
-        const key = String(itemId);
-        const ctx = this._joinContext.get(key);
-        if (!ctx) return null;
-        const gap = Math.max(400, this.config.queueTicketRetryMs || 1000);
-        const last = this._lastTicketRetry.get(key) || 0;
-        if (Date.now() - last < gap) return null;
-        this._lastTicketRetry.set(key, Date.now());
-
-        const ticket = await this.issueTicketFromSession(page, itemId, ctx.qpData, ctx.queueUrl, {
-            attempts: 1,
-            quiet: true,
-        });
-        if (!ticket.ok || !ticket.waitingRoomUrl) return null;
-
-        logger.warn(`[QUEUE] Hold-on ticket retry succeeded for ${this.formatItem(itemId)} — opening waiting room`);
-        this._leaveAlone.delete(key);
-        await page.goto(ticket.waitingRoomUrl, {
-            waitUntil: 'domcontentloaded',
-            timeout: this.config.timeout,
-        }).catch(() => {});
-        if (!confirm) return { navigated: true, inLine: false, opened: true, phase: 'joining' };
-        return this.finalizeWaitingRoom(page, itemId, { qpData: ctx.qpData, upgraded: true });
+    /**
+     * Human-paced refresh cadence. Refreshing ~every 5s is what actually seats
+     * you; refreshing much faster is what earns a "Robot or human" wall, so the
+     * gap grows the longer a room refuses to seat us.
+     */
+    reloadGapMs(reloadsSoFar) {
+        const base = Math.max(1000, this.config.queueReloadMs || 4000);
+        const cap = Math.max(base, this.config.queueReloadMaxMs || 15000);
+        const grown = Math.round(base * (1 + reloadsSoFar * 0.35));
+        const jitter = 0.85 + Math.random() * 0.3;
+        return Math.round(Math.min(cap, grown) * jitter);
     }
 
     /**
-     * Light check of open /qp tabs: lock IN LINE if copy appeared, and retry
-     * issueTicket while stuck on hold-on (do not goto the same room).
+     * One round of work on a waiting room that has NOT seated us. There is no
+     * spot to lose here, so both levers are safe; they just cost different
+     * amounts of PerimeterX attention.
+     *   - issueTicket is a plain XHR: cheap, run it often.
+     *   - a reload is what actually seats you by hand: run it on the human-paced
+     *     cadence above, never faster.
+     */
+    async workUnseatedQueueTab(page, itemId, state) {
+        const key = String(itemId);
+        if (this.config._shuttingDown || page.isClosed?.()) return 'stopped';
+        const now = Date.now();
+
+        const reloads = this._reloadCount.get(key) || 0;
+        const cadenceReady = now - (this._lastReloadAt.get(key) || 0) >= this.reloadGapMs(reloads);
+
+        const ticketGap = Math.max(300, this.config.queueTicketRetryMs || 1200);
+        if (now - (this._lastTicketRetry.get(key) || 0) >= ticketGap) {
+            this._lastTicketRetry.set(key, now);
+            const ticket = await this.issueTicketOnPage(page, itemId);
+            // The first ticket to come back OK is the moment worth reacting to, so
+            // claim it immediately. After that a ticket that keeps saying OK while
+            // the room still won't seat us is meaningless, and reloading on every
+            // probe would be exactly the refresh storm PerimeterX punishes.
+            const firstClaim = !this._ticketClaimed.has(key);
+            if (ticket.ok && (firstClaim || cadenceReady)) {
+                this._ticketClaimed.add(key);
+                logger.warn(`[QUEUE] Ticket issued for ${this.formatItem(itemId)} — loading the waiting room to claim it`);
+                const target = isQueuePageUrl(ticket.waitingRoomUrl) ? ticket.waitingRoomUrl : null;
+                await this.navigateQueueTab(page, itemId, target);
+                return 'ticket';
+            }
+        }
+
+        if (!cadenceReady) return 'waiting';
+
+        this._reloadCount.set(key, reloads + 1);
+        const target = state.onQueuePage ? null : this.fallbackQueueUrl(itemId);
+        logger.warn(`[QUEUE] ${this.formatItem(itemId)} still not in line (${state.phase}) — refresh ${reloads + 1}`);
+        await this.navigateQueueTab(page, itemId, target);
+        return 'reload';
+    }
+
+    /** Monitor's /qp for this item, or its product page as a last resort. */
+    fallbackQueueUrl(itemId) {
+        const ctx = this._joinContext.get(String(itemId));
+        if (isQueuePageUrl(ctx?.queueUrl)) return ctx.queueUrl;
+        return buildProductUrl(itemId);
+    }
+
+    async navigateQueueTab(page, itemId, url) {
+        // Bounded well under config.timeout: a wedged waiting-room navigation
+        // must not hold up the next attempt (or the monitoring pass).
+        const timeout = Math.min(this.config.timeout || 30000, 15000);
+        this._lastReloadAt.set(String(itemId), Date.now());
+        try {
+            if (url) {
+                await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+            } else {
+                await page.reload({ waitUntil: 'domcontentloaded', timeout });
+            }
+        } catch (err) {
+            logger.info(`[QUEUE] Refresh issue for ${this.formatItem(itemId)} — ${err.message}`);
+        }
+        this._lastReloadAt.set(String(itemId), Date.now());
+    }
+
+    /**
+     * Runs every monitoring pass. Seats get locked the moment the copy appears,
+     * and rooms that still haven't seated us keep getting worked — the join
+     * window ending must never mean the bot quits on a live drop.
      */
     async peekOpenQueueTabs() {
         const promotions = [];
+        if (this.config._shuttingDown) return promotions;
         for (const [key, page] of [...this._openPages]) {
             if (this._inLineItems.has(key) || this._queueInFlight.has(key)) continue;
             if (!page || page.isClosed?.()) continue;
-            const peek = await this.peekQueueState(page, key);
-            if (peek.inLine) {
+
+            const state = await this.readQueueState(page, key);
+            if (state.inLine) {
                 this._inLineItems.add(key);
                 this._leaveAlone.add(key);
                 logger.warn(`[QUEUE] Waiting room open for ${this.formatItem(key)} — IN LINE (late confirm) — done for this item (no further action)`);
@@ -462,176 +565,103 @@ class WalmartQueueService {
                 });
                 continue;
             }
-            if (peek.challenge) continue;
-            if (peek.holdOn) {
-                const retried = await this.retryTicketOnHoldOn(key, page);
-                if (retried) promotions.push({ itemId: key, ...retried });
+            // A Press & Hold needs the user; touching it only makes it worse.
+            if (state.challenge || this._leaveAlone.has(key)) continue;
+
+            // Only rooms get worked. A tab parked on a plain product page (a
+            // restock with no queue) must not be refreshed forever — that is
+            // PerimeterX exposure for nothing.
+            const ctx = this._joinContext.get(key);
+            if (!state.onQueuePage && !isQueuePageUrl(ctx?.queueUrl)) continue;
+
+            this.logQueueCopy(key, state);
+            // Deliberately not awaited: a refresh can take seconds and the
+            // monitoring pass that called us must not wait on it.
+            if (!this._working.has(key)) {
+                this._working.add(key);
+                this.workUnseatedQueueTab(page, key, state)
+                    .catch(err => logger.info(`[QUEUE] Retry issue for ${this.formatItem(key)} — ${err.message}`))
+                    .finally(() => this._working.delete(key));
             }
+            promotions.push({ itemId: key, opened: true, inLine: false, phase: state.phase });
         }
         return promotions;
     }
 
     /**
-     * Strict in-line confirmation. Landing on /qp is NOT success.
-     * Hold-on: Queue-it is assigning a ticket — wait and retry issueTicket;
-     * full refresh only if stuck (spam-reload restarts assignment).
+     * Strict in-line confirmation — landing on /qp is NOT success.
+     *
+     * Only two outcomes end the loop early: a seat (stop forever) and a Press &
+     * Hold (stop, the user must solve it). Everything else means we are unseated,
+     * and an unseated room has no spot to protect, so we keep working it until
+     * the window closes. peekOpenQueueTabs picks the item back up after that, so
+     * the window ending is a hand-off, never a surrender.
      */
     async confirmInLine(page, itemId) {
         const key = String(itemId);
-
-        if (this._leaveAlone.has(key)) {
-            const peek = await this.peekQueueState(page, itemId);
-            if (peek.inLine) {
-                this._leaveAlone.delete(key);
-                return { inLine: true, holdOn: false, blank: false, challenge: false, reloads: 0, phase: 'in_line' };
-            }
-            return {
-                inLine: false,
-                holdOn: !!peek.holdOn,
-                blank: !!peek.blank,
-                challenge: !!peek.challenge,
-                reloads: 0,
-                phase: peek.phase || 'joining',
-            };
-        }
-
-        const windowMs = Math.max(5000, this.config.queueInlineConfirmMs || 75000);
-        const maxReloads = Math.max(
-            0,
-            this.config.queueHoldonMaxReloads
-                ?? this.config.queueRenderMaxReloads
-                ?? 6,
-        );
-        const stuckReloadMs = Math.max(700, this.config.queueHoldonReloadMs || 8000);
-        const pollMs = 300;
-        const unknownReloadCap = 2;
+        const windowMs = Math.max(5000, this.config.queueInlineConfirmMs || 90000);
         const deadline = Date.now() + windowMs;
         const startedAt = Date.now();
+        const pollMs = 400;
 
-        let holdOn = false;
-        let blank = false;
-        let reloads = 0;
-        let unknownReloads = 0;
-        let lastReloadAt = Date.now();
-        let loggedHoldOn = false;
-
-        const stopTouching = (result) => {
-            this._leaveAlone.add(key);
-            return result;
+        const seated = () => {
+            this._leaveAlone.delete(key);
+            return {
+                inLine: true,
+                holdOn: false,
+                blank: false,
+                challenge: false,
+                reloads: this._reloadCount.get(key) || 0,
+                phase: 'in_line',
+            };
         };
 
-        const challengeResult = (n) => stopTouching({
-            inLine: false,
-            holdOn: false,
-            blank: false,
-            challenge: true,
-            reloads: n,
-            phase: 'challenge',
-        });
-
         while (Date.now() < deadline) {
-            if (this.config._shuttingDown) {
-                return { inLine: false, holdOn, blank, challenge: false, reloads, phase: 'joining' };
-            }
+            if (this.config._shuttingDown) break;
 
+            // Give a fresh navigation a beat to paint before judging it.
             await page.waitForFunction(() => {
                 const t = (document.body?.innerText || '').trim();
                 return t.length > 8;
             }, { timeout: pollMs, polling: 150 }).catch(() => {});
 
-            const bodyText = await this.getVisibleText(page);
-            const onQueuePage = isQueuePageUrl(await this.getPageUrl(page, ''));
+            const state = await this.readQueueState(page, itemId);
 
-            if (await this.pageHasPxChallenge(page)) {
+            if (state.inLine) return seated();
+
+            if (state.challenge) {
                 logger.error(`[QUEUE] PRESS & HOLD challenge on ${this.formatItem(itemId)} — solve it manually in Chrome (auto-refreshing would make it worse)`);
-                this.notifyChallenge(itemId);
-                return challengeResult(reloads);
-            }
-
-            if (looksInLine(bodyText) || await this.pageLooksAlreadyInQueue(page)) {
-                this._leaveAlone.delete(key);
+                this._leaveAlone.add(key);
                 return {
-                    inLine: true,
+                    inLine: false,
                     holdOn: false,
                     blank: false,
-                    challenge: false,
-                    reloads,
-                    phase: 'in_line',
+                    challenge: true,
+                    reloads: this._reloadCount.get(key) || 0,
+                    phase: 'challenge',
                 };
             }
 
-            holdOn = looksHoldOn(bodyText);
-            blank = !holdOn && bodyText.trim().length < 40;
-            const unknownUi = !holdOn && !blank;
-
-            if (holdOn) {
-                if (!loggedHoldOn) {
-                    logger.warn(`[QUEUE] Hold-on interstitial for ${this.formatItem(itemId)} — waiting for Queue-it to seat you (retrying ticket; not spam-refreshing)`);
-                    loggedHoldOn = true;
-                }
-                const ticketJoin = await this.retryTicketOnHoldOn(itemId, page, { confirm: false });
-                if (ticketJoin?.navigated) {
-                    lastReloadAt = Date.now();
-                    continue;
-                }
-                if (Date.now() - lastReloadAt >= stuckReloadMs && reloads < maxReloads) {
-                    reloads += 1;
-                    const waited = Math.round((Date.now() - startedAt) / 1000);
-                    logger.warn(`[QUEUE] Hold-on still seating ${this.formatItem(itemId)} after ${waited}s — one refresh (${reloads}/${maxReloads})`);
-                    await page.reload({ waitUntil: 'domcontentloaded', timeout: this.config.timeout }).catch(() => {});
-                    lastReloadAt = Date.now();
-                    continue;
-                }
-                await delay(pollMs);
-                continue;
-            }
-
-            if (unknownUi && onQueuePage) {
-                unknownReloads += 1;
-                if (unknownReloads > unknownReloadCap) {
-                    logger.warn(`[QUEUE] Unknown waiting-room UI for ${this.formatItem(itemId)} — leaving tab alone (will not reload a possible seat)`);
-                    return stopTouching({
-                        inLine: false,
-                        holdOn: false,
-                        blank: false,
-                        challenge: false,
-                        reloads,
-                        phase: 'joining',
-                    });
-                }
-            }
-
-            if (reloads >= maxReloads) {
-                const kind = holdOn ? '"hold on a moment"' : (blank ? 'blank' : 'unconfirmed');
-                logger.warn(`[QUEUE] Not confirmed in line for ${this.formatItem(itemId)} — still ${kind} after ${reloads} reload(s) — leaving tab alone`);
-                return stopTouching({
-                    inLine: false,
-                    holdOn,
-                    blank,
-                    challenge: false,
-                    reloads,
-                    phase: holdOn ? 'hold_on' : (blank ? 'blank' : 'joining'),
-                });
-            }
-
-            const label = blank ? 'blank' : 'not in-line yet';
-            logger.warn(`[QUEUE] Waiting room ${label} for ${this.formatItem(itemId)} — reloading (${reloads + 1}/${maxReloads})`);
-            await delay(Math.min(600, pollMs + 200));
-            await page.reload({ waitUntil: 'domcontentloaded', timeout: this.config.timeout }).catch(() => {});
-            reloads += 1;
-            lastReloadAt = Date.now();
+            // A solved challenge leaves the tab workable again.
+            this._leaveAlone.delete(key);
+            this.logQueueCopy(itemId, state);
+            await this.workUnseatedQueueTab(page, itemId, state);
+            await delay(pollMs);
         }
 
-        const kind = holdOn ? '"hold on a moment"' : (blank ? 'blank' : 'unconfirmed');
-        logger.warn(`[QUEUE] Not confirmed in line for ${this.formatItem(itemId)} — still ${kind} after ${reloads} reload(s) — leaving tab alone`);
-        this._leaveAlone.add(key);
+        const finalState = await this.readQueueState(page, itemId);
+        if (finalState.inLine) return seated();
+
+        const reloads = this._reloadCount.get(key) || 0;
+        const waited = Math.round((Date.now() - startedAt) / 1000);
+        logger.warn(`[QUEUE] Still not in line for ${this.formatItem(itemId)} after ${waited}s / ${reloads} refresh(es) — tab stays open and keeps retrying every pass`);
         return {
             inLine: false,
-            holdOn,
-            blank: blank || !holdOn,
-            challenge: false,
+            holdOn: !!finalState.holdOn,
+            blank: !!finalState.blank,
+            challenge: !!finalState.challenge,
             reloads,
-            phase: holdOn ? 'hold_on' : (blank ? 'blank' : 'joining'),
+            phase: finalState.phase || 'joining',
         };
     }
 
@@ -726,8 +756,6 @@ class WalmartQueueService {
         if (confirm.inLine) {
             this._inLineItems.add(key);
             logger.warn(`[QUEUE] Waiting room open for ${this.formatItem(itemId)} — IN LINE${confirm.reloads ? ` (after ${confirm.reloads} reload(s))` : ''} — done for this item (no further action)`);
-        } else if (!confirm.challenge && !extra.alreadyOnQueue) {
-            logger.warn(`[QUEUE] Waiting room tab open for ${this.formatItem(itemId)} but not confirmed in line (${confirm.phase}) — leaving tab alone`);
         }
         return {
             opened: true,
@@ -773,9 +801,10 @@ class WalmartQueueService {
             }
             if (this.isNewQueueIdentity(itemId, queueUrl, qpData)) {
                 this._leaveAlone.delete(key);
-                logger.warn(`[QUEUE] New queue identity for ${this.formatItem(itemId)} — ticket join + navigate`);
+                logger.warn(`[QUEUE] New queue identity for ${this.formatItem(itemId)} — re-entering`);
                 return this.upgradeExistingTabToQueue(itemId, queueUrl, qpData);
             }
+            this.stashJoinContext(itemId, qpData, queueUrl);
             return this.finalizeWaitingRoom(page, itemId, { alreadyOnQueue: true, qpData });
         }
 
@@ -783,8 +812,8 @@ class WalmartQueueService {
     }
 
     /**
-     * Tab already open on product page — navigate it to a real /qp URL when
-     * monitoring later discovers one (upgrade path). Issues a session ticket first.
+     * Tab already open on product page — navigate it to the waiting room when
+     * monitoring later discovers one (upgrade path).
      */
     async upgradeExistingTabToQueue(itemId, queueUrl, qpData = null) {
         const key = String(itemId);
@@ -804,10 +833,11 @@ class WalmartQueueService {
             const qp = (qpData && typeof qpData === 'object')
                 ? qpData
                 : extractQpData(queueUrl, '');
-            const url = await this.resolveJoinUrl(page, itemId, qp, queueUrl);
+            this.stashJoinContext(itemId, qp, queueUrl);
+            const url = buildProductUrl(itemId);
 
             logger.warn(`[QUEUE] Upgrading ${this.formatItem(itemId)} to waiting room — ${url}`);
-            this.rememberIdentity(itemId, url, qp);
+            this.rememberIdentity(itemId, queueUrl, qp);
             const landedUrl = await this.gotoWaitingRoom(page, itemId, url, queueUrl);
             await this.bringToFrontOnce(itemId, page);
 
@@ -957,8 +987,9 @@ class WalmartQueueService {
 
     /**
      * Open a NEW tab on the shared signed-in Chrome for this drop.
-     * Prefer ticket join (issueTicket from session) then /qp; else /ip/{id}
-     * and refresh through "getting ready" until join UI / waiting room.
+     * Enter via /ip/{id} and let Walmart route us: straight to a waiting room if
+     * the drop is queued, otherwise refresh through "getting ready" until the
+     * join UI or the waiting room shows up.
      * Once IN LINE — stop. Bot job is done for that item.
      *
      * @param {string} itemId
@@ -1008,21 +1039,22 @@ class WalmartQueueService {
             await this.session.ensureBrowserAlive();
 
             const productUrl = buildProductUrl(itemId);
-            let url = goDirectToQueue ? preferred : productUrl;
 
             page = await this.session.acquireQueuePage();
+            this.stashJoinContext(itemId, qpData, goDirectToQueue ? preferred : null);
 
-            if (qpData || goDirectToQueue) {
-                url = await this.resolveJoinUrl(page, itemId, qpData, goDirectToQueue ? preferred : productUrl);
-            }
-
-            logger.warn(`[QUEUE] Opening ${this.formatItem(itemId)} — ${url}`);
-            this.rememberIdentity(itemId, url, qpData);
+            // Always enter through the product page. Walmart then mints a queue
+            // token for THIS signed-in session; replaying the token the watcher
+            // proxy saw is what gets issueTicket rejected and parks us on
+            // "hold on a moment". The monitor's /qp is only a fallback for when
+            // Walmart declines to redirect us.
+            logger.warn(`[QUEUE] Opening ${this.formatItem(itemId)} — ${productUrl}`);
+            this.rememberIdentity(itemId, preferred, qpData);
 
             let landedUrl = await this.gotoWaitingRoom(
                 page,
                 itemId,
-                url,
+                productUrl,
                 goDirectToQueue ? preferred : null,
             );
 
@@ -1032,11 +1064,11 @@ class WalmartQueueService {
                 return this.finalizeWaitingRoom(page, itemId, { qpData });
             }
 
-            if (goDirectToQueue || isQueuePageUrl(url)) {
-                this._openedItems.add(key);
-                this._openPages.set(key, page);
-                logger.warn(`[QUEUE] Opened queue URL for ${this.formatItem(itemId)} but landed on ${landedUrl} — leaving tab (no refresh)`);
-                return { opened: true, url: landedUrl, queueClicked: false, waitingRoom: false, inLine: false, phase: 'joining' };
+            // Monitoring proved a waiting room exists for this SKU, so a landing
+            // that isn't /qp is a miss, not a verdict — keep working the tab.
+            if (goDirectToQueue) {
+                logger.warn(`[QUEUE] ${this.formatItem(itemId)} landed on ${landedUrl} instead of a waiting room — retrying`);
+                return this.finalizeWaitingRoom(page, itemId, { qpData });
             }
 
             const html = await this.getPageHtml(page);
@@ -1204,6 +1236,12 @@ class WalmartQueueService {
         this._broughtToFront.delete(key);
         this._joinContext.delete(key);
         this._lastTicketRetry.delete(key);
+        this._lastReloadAt.delete(key);
+        this._reloadCount.delete(key);
+        this._loggedCopy.delete(key);
+        this._loggedTicketError.delete(key);
+        this._ticketClaimed.delete(key);
+        this._working.delete(key);
     }
 }
 

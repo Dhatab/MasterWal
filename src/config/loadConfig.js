@@ -101,29 +101,19 @@ function loadConfig() {
         monitorFetchTimeoutMs: parseInt(process.env.MONITOR_FETCH_TIMEOUT_MS, 10) || 8000,
         stockBatchDelayMs: parseInt(process.env.STOCK_BATCH_DELAY_MS, 10) || 300,
         queuePageSettleMs: parseInt(process.env.QUEUE_PAGE_SETTLE_MS, 10) || 800,
-        // After landing on /qp, wait this long per round for body text before
-        // deciding hold-on/blank (never treat length alone as in-line).
-        queueRenderWaitMs: parseInt(process.env.QUEUE_RENDER_WAIT_MS, 10) || 6000,
-        // Legacy alias — prefer QUEUE_HOLDON_MAX_RELOADS.
-        queueRenderMaxReloads: (() => {
-            const n = parseInt(process.env.QUEUE_RENDER_MAX_RELOADS, 10);
-            return Number.isFinite(n) && n >= 0 ? n : 2;
-        })(),
-        // How long to keep confirming real in-line UI (hold-on/blank reload loop).
-        queueInlineConfirmMs: parseInt(process.env.QUEUE_INLINE_CONFIRM_MS, 10) || 75000,
-        queueHoldonMaxReloads: (() => {
-            const holdon = parseInt(process.env.QUEUE_HOLDON_MAX_RELOADS, 10);
-            if (Number.isFinite(holdon) && holdon >= 0) return holdon;
-            const legacy = parseInt(process.env.QUEUE_RENDER_MAX_RELOADS, 10);
-            if (Number.isFinite(legacy) && legacy >= 0) return Math.max(legacy, 6);
-            return 6;
-        })(),
-        // How long hold-on must stay stuck before ONE full refresh (Queue-it JS
-        // usually seats you without a reload; spam-refresh restarts assignment).
-        queueHoldonReloadMs: parseInt(process.env.QUEUE_HOLDON_RELOAD_MS, 10) || 8000,
-        queueTicketAttempts: parseInt(process.env.QUEUE_TICKET_ATTEMPTS, 10) || 12,
-        queueTicketRetryDelayMs: parseInt(process.env.QUEUE_TICKET_RETRY_DELAY_MS, 10) || 200,
-        queueTicketRetryMs: parseInt(process.env.QUEUE_TICKET_RETRY_MS, 10) || 1000,
+        // How long the join handler keeps working a waiting room before handing
+        // the tab to the every-pass background retry loop. Not a give-up timer.
+        queueInlineConfirmMs: parseInt(process.env.QUEUE_INLINE_CONFIRM_MS, 10) || 90000,
+        // How long to wait for /ip/<id> to redirect into a waiting room before
+        // falling back to the /qp URL monitoring saw.
+        queueRedirectSettleMs: parseInt(process.env.QUEUE_REDIRECT_SETTLE_MS, 10) || 3500,
+        // Refresh cadence for a room that hasn't seated us. Starts near the ~5s
+        // a person refreshes at and stretches toward the cap the longer it drags,
+        // because refreshing fast is what earns a "Robot or human" wall.
+        queueReloadMs: parseInt(process.env.QUEUE_RELOAD_MS, 10) || 4000,
+        queueReloadMaxMs: parseInt(process.env.QUEUE_RELOAD_MAX_MS, 10) || 15000,
+        // Gap between issueTicket retries. Cheap XHR, so far more often than a reload.
+        queueTicketRetryMs: parseInt(process.env.QUEUE_TICKET_RETRY_MS, 10) || 1200,
         // Re-attempt join on an open product tab (no /qp yet) at most this often.
         queueJoinRetryMs: parseInt(process.env.QUEUE_JOIN_RETRY_MS, 10) || 8000,
         // Product-page traffic soft-block ("getting this item ready") → reload until /qp or join UI
